@@ -1304,9 +1304,6 @@ const Overview = () => {
                       <span className="text-sm text-gray-600 dark:text-gray-400">Uptime</span>
                       <span className="text-sm font-medium">{stats?.system_health?.uptime_hours || 0}h</span>
                     </div>
-                    <div className="text-xs text-gray-500 dark:text-gray-400">
-                      {stats?.system_health?.uptime_percentage || 100}% availability
-                    </div>
                   </div>
                 </div>
             </div>

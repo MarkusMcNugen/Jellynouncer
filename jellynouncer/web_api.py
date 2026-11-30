@@ -33,6 +33,7 @@ import sys
 import json
 import secrets
 import asyncio
+import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional, List
@@ -282,7 +283,6 @@ class SystemHealth(BaseModel):
     last_sync: Optional[str] = None
     database_size_mb: float = 0
     uptime_hours: float = 0
-    uptime_percentage: float = 100
     cpu_usage: float = 0
     memory_usage: float = 0
     disk_usage: float = 0
@@ -623,6 +623,7 @@ class WebInterfaceService:
         self.web_db = WebDatabaseManager()
         self.ssl_manager = SSLManager(WEB_DB_PATH)
         self.backup_manager = None  # Will be initialized after config is loaded
+        self.stats_refresh: Optional[asyncio.Task] = None  # The running background refresh of the Jellyfin statistics
         self.logger = get_web_logger("jellynouncer.web_interface")
         self.logger.debug("Initializing WebInterfaceService")
         
@@ -769,6 +770,12 @@ class WebInterfaceService:
                 # Wait 5 minutes before retry on error
                 await asyncio.sleep(300)
     
+    def refresh_stats_in_background(self) -> None:
+        """Starts a background refresh of the Jellyfin statistics unless one is running, keeping the task, so the
+        overview requests made while the statistics are stale share one refresh."""
+        if self.stats_refresh is None or self.stats_refresh.done():
+            self.stats_refresh = asyncio.create_task(self.refresh_jellyfin_stats())
+
     async def refresh_jellyfin_stats(self) -> Dict[str, Any]:
         """
         Refresh Jellyfin server statistics and store in database.
@@ -844,7 +851,6 @@ class WebInterfaceService:
                 "last_sync": None,
                 "database_size_mb": 0,
                 "uptime_hours": 0,
-                "uptime_percentage": 100,
                 "cpu_usage": 0,
                 "memory_usage": 0,
                 "disk_usage": 0
@@ -885,7 +891,8 @@ class WebInterfaceService:
         # System metrics
         try:
             # CPU and Memory
-            stats["system_health"]["cpu_usage"] = psutil.cpu_percent(interval=0.1)
+            # Usage since the previous call, without the 0.1 s wait an interval would block the event loop for
+            stats["system_health"]["cpu_usage"] = psutil.cpu_percent(interval=None)
             memory = psutil.virtual_memory()
             stats["system_health"]["memory_usage"] = memory.percent
             
@@ -900,9 +907,8 @@ class WebInterfaceService:
                 if db_path.exists():
                     stats["system_health"]["database_size_mb"] = round(db_path.stat().st_size / (1024 * 1024), 2)
             
-            # Uptime (simplified - would need proper tracking)
-            stats["system_health"]["uptime_hours"] = 24  # Placeholder
-            stats["system_health"]["uptime_percentage"] = 99.9  # Placeholder
+            # How long this service has been running
+            stats["system_health"]["uptime_hours"] = round((time.time() - psutil.Process().create_time()) / 3600, 1)
             
         except Exception as e:
             self.logger.warning(f"Could not get system metrics: {e}")
@@ -923,14 +929,13 @@ class WebInterfaceService:
                     last_check = datetime.fromisoformat(jellyfin_stats['last_check'])
                     if (datetime.now(timezone.utc) - last_check).total_seconds() > 3600:
                         self.logger.debug("Stats are stale, triggering refresh...")
-                        # Refresh stats in background
-                        asyncio.create_task(self.refresh_jellyfin_stats())
+                        self.refresh_stats_in_background()
                 
                 stats["jellyfin_stats"] = jellyfin_stats
             else:
                 self.logger.debug("No stats in database, triggering refresh and providing defaults...")
                 # No stats in database, trigger refresh and provide defaults
-                asyncio.create_task(self.refresh_jellyfin_stats())
+                self.refresh_stats_in_background()
                 # Provide default structure for Jellyfin stats
                 stats["jellyfin_stats"] = {
                     "server_name": "Unknown",

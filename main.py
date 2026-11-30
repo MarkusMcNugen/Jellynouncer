@@ -77,12 +77,14 @@ class ServiceLauncher:
             
             # Run the webhook service
             import uvicorn
+            from jellynouncer.security_middleware import proxy_settings
             uvicorn.run(
                 "jellynouncer.webhook_api:app",
                 host="0.0.0.0",
                 port=1984,
                 log_level=os.environ.get("LOG_LEVEL", "info").lower(),
-                access_log=False  # We have our own logging
+                access_log=False,  # We have our own logging
+                **proxy_settings()
             )
         except Exception as e:
             # Log to main log file for visibility
@@ -147,9 +149,7 @@ class ServiceLauncher:
             
             # Check if SSL is configured
             try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                ssl_config = loop.run_until_complete(web_api.get_ssl_config())
+                ssl_config = asyncio.run(web_api.get_ssl_config())
                 logger.info(f"SSL config retrieved: ssl_enabled={ssl_config.get('ssl_context') is not None}")
             except Exception as ssl_error:
                 logger.error(f"Failed to get SSL config: {ssl_error}")
@@ -164,6 +164,7 @@ class ServiceLauncher:
             
             # Run the web interface
             import uvicorn
+            from jellynouncer.security_middleware import proxy_settings
             logger.info(f"Starting uvicorn on port {port}...")
             uvicorn.run(
                 "jellynouncer.web_api:app",
@@ -172,10 +173,11 @@ class ServiceLauncher:
                 ssl_keyfile=ssl_config.get("ssl_keyfile"),
                 ssl_certfile=ssl_config.get("ssl_certfile"),
                 log_level=os.environ.get("LOG_LEVEL", "info").lower(),
-                access_log=False  # We have our own logging
+                access_log=False,  # We have our own logging
+                **proxy_settings()
             )
         except Exception as e:
-            # Log to main log file for visibility  
+            # Log to main log file for visibility
             import traceback
             try:
                 # Try to log to main log file

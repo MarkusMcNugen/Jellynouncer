@@ -14,6 +14,7 @@ Version: 1.0.0
 License: MIT
 """
 
+import os
 import time
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,26 @@ from starlette.types import ASGIApp
 import logging
 
 logger = logging.getLogger("jellynouncer.security")
+
+# Proxies whose X-Forwarded-For and X-Forwarded-Proto uvicorn honours unless FORWARDED_ALLOW_IPS names others:
+# loopback and the private networks a reverse proxy in front of the container sits on
+DEFAULT_TRUSTED_PROXIES = "127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+
+
+def trusted_proxies() -> str:
+    """The proxies uvicorn takes the client address and scheme from: FORWARDED_ALLOW_IPS, else the defaults."""
+    return os.environ.get("FORWARDED_ALLOW_IPS", DEFAULT_TRUSTED_PROXIES)
+
+
+def proxy_settings() -> Dict[str, object]:
+    """The uvicorn.run arguments that apply forwarding headers from trusted proxies only."""
+    return {"proxy_headers": True, "forwarded_allow_ips": trusted_proxies()}
+
+
+def client_address(request: Request) -> str:
+    """The client's address. uvicorn has already put the forwarded client in place of a trusted proxy, and
+    forwarding headers from any other peer are not read."""
+    return request.client.host if request.client else "unknown"
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -44,14 +65,16 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     
     @staticmethod
     def _default_csp_policy() -> str:
-        """Generate default Content Security Policy"""
+        """Scripts and requests stay on the page's own origin. Styles and fonts also come from Google Fonts and the
+        Font Awesome CDN, and images from any origin, so Jellyfin thumbnails load over http or https."""
         return (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+            "script-src 'self'; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
             "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; "
-            "img-src 'self' data: https: blob:; "
-            "connect-src 'self' ws: wss: https:; "
+            "img-src 'self' data: blob: http: https:; "
+            "connect-src 'self'; "
+            "object-src 'none'; "
             "frame-ancestors 'none'; "
             "base-uri 'self'; "
             "form-action 'self'"
@@ -73,9 +96,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         
         # HSTS (only for HTTPS)
         if self.enable_hsts and request.url.scheme == "https":
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=63072000; includeSubDomains; preload"
-            )
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         
         # Content Security Policy
         if self.enable_csp:
@@ -124,25 +145,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 if not self.requests[ip]:
                     del self.requests[ip]
     
-    @staticmethod
-    def _get_client_ip(request: Request) -> str:
-        """Extract client IP, considering proxy headers"""
-        # Check for proxy headers
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            # Take the first IP in the chain
-            return forwarded_for.split(",")[0].strip()
-        
-        real_ip = request.headers.get("X-Real-IP")
-        if real_ip:
-            return real_ip
-        
-        # Fallback to direct connection
-        if request.client:
-            return request.client.host
-        
-        return "unknown"
-    
     def _is_exempt(self, path: str) -> bool:
         """Check if path is exempt from rate limiting"""
         return any(path.startswith(exempt) for exempt in self.exempt_paths)
@@ -159,7 +161,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if self._is_exempt(request.url.path):
             return await call_next(request)
         
-        client_ip = RateLimitMiddleware._get_client_ip(request)
+        client_ip = client_address(request)
         current_time = time.time()
         
         # Get limit for this endpoint
@@ -219,8 +221,8 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
         self.failed_attempts: Dict[str, List[datetime]] = defaultdict(list)
         self.banned_ips: Dict[str, datetime] = {}
         
-        # Initialize database
-        asyncio.create_task(self._init_db())
+        # Requests wait for the ban database, and the bans it holds, before they are checked
+        self._database_ready = asyncio.create_task(self._init_db())
         
         # Start cleanup task
         asyncio.create_task(self._cleanup_bans())
@@ -304,25 +306,9 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
                 if not self.failed_attempts[ip]:
                     del self.failed_attempts[ip]
     
-    @staticmethod
-    def _get_client_ip(request: Request) -> str:
-        """Extract client IP, considering proxy headers"""
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
-        
-        real_ip = request.headers.get("X-Real-IP")
-        if real_ip:
-            return real_ip
-        
-        if request.client:
-            return request.client.host
-        
-        return "unknown"
-    
     async def record_failed_attempt(self, request: Request, username: Optional[str] = None):
         """Record a failed authentication attempt"""
-        ip = Fail2BanMiddleware._get_client_ip(request)
+        ip = client_address(request)
         current_time = datetime.now(timezone.utc)
         
         # Add to in-memory tracking
@@ -371,8 +357,9 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
         logger.warning(f"IP {ip} banned until {ban_end} after {attempt_count} failed attempts")
     
     async def dispatch(self, request: Request, call_next):
-        ip = Fail2BanMiddleware._get_client_ip(request)
-        
+        await self._database_ready
+        ip = client_address(request)
+
         # Check if IP is banned
         if ip in self.banned_ips:
             ban_end = self.banned_ips[ip]
@@ -398,17 +385,7 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
         
         # Record failed authentication attempts
         if request.url.path.startswith("/api/auth/") and response.status_code == 401:
-            # Extract username from request body if available
-            username = None
-            if request.method == "POST":
-                try:
-                    # Note: Request body can only be read once, so this might not work
-                    # in all cases. Consider implementing at the endpoint level instead.
-                    pass
-                except:
-                    pass
-            
-            await self.record_failed_attempt(request, username)
+            await self.record_failed_attempt(request)
         
         return response
 

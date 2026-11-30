@@ -148,7 +148,7 @@ except Exception as e:
 
 print("[WEB_API MODULE] Importing security_middleware...", flush=True)
 try:
-    from jellynouncer.security_middleware import setup_security_middleware
+    from jellynouncer.security_middleware import proxy_settings, setup_security_middleware
     print("[WEB_API MODULE] security_middleware imported successfully", flush=True)
 except Exception as e:
     print(f"[WEB_API MODULE] ERROR importing security_middleware: {e}", flush=True)
@@ -1401,28 +1401,18 @@ async def lifespan(app_instance: FastAPI):
         logger.error(f"Error during shutdown: {str(e)}", exc_info=True)
 
 
-# Create FastAPI app
+# Create FastAPI app. The interactive /docs and /redoc pages are off: they load scripts from a CDN, which the
+# Content-Security-Policy does not allow. docs/API.md documents the API.
 app = FastAPI(
     title="Jellynouncer Web Interface",
     description="Web management interface for Jellynouncer",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None
 )
 
 # Setup security middleware - must be done immediately after app creation
-# Custom CSP policy to allow connections to webhook service
-csp_policy = (
-    "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
-    "font-src 'self' data: https://fonts.gstatic.com https://cdnjs.cloudflare.com; "
-    "img-src 'self' data: https: blob:; "
-    "connect-src 'self' ws: wss: https: http://localhost:1984 http://localhost:1985 http://*:1984 http://*:1985; "
-    "frame-ancestors 'none'; "
-    "base-uri 'self'; "
-    "form-action 'self'"
-)
-
 security_config = {
     "rate_limit": 300,  # 300 requests per minute (5 per second) - much more reasonable for interactive use
     "rate_window": 60,
@@ -1430,8 +1420,7 @@ security_config = {
     "ban_duration": 30,
     "exempt_paths": ["/webhook", "/health", "/api/health", "/api/auth/status", "/api/overview", "/api/config"],
     "enable_hsts": True,
-    "enable_csp": True,
-    "csp_policy": csp_policy
+    "enable_csp": True
 }
 setup_security_middleware(app, security_config)
 
@@ -3066,5 +3055,6 @@ if __name__ == "__main__":
         port=ssl_config.get("port", 1985),
         ssl_keyfile=ssl_config.get("ssl_keyfile"),
         ssl_certfile=ssl_config.get("ssl_certfile"),
-        reload=os.environ.get("JELLYNOUNCER_DEV_MODE") == "true" and not ssl_config.get("ssl_context")
+        reload=os.environ.get("JELLYNOUNCER_DEV_MODE") == "true" and not ssl_config.get("ssl_context"),
+        **proxy_settings()
     )

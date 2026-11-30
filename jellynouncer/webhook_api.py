@@ -96,6 +96,7 @@ from jellynouncer.webhook_service import WebhookService
 from jellynouncer.config_models import ConfigurationValidator
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
+from jellynouncer.security_middleware import proxy_settings
 
 # Global service instance - shared across the FastAPI application
 # This pattern allows us to initialize the service once during startup
@@ -942,4 +943,5 @@ if __name__ == "__main__":
         # Server configuration for production
         access_log=True,  # Enable access logging
         use_colors=True,  # Colorized logs for better readability
+        **proxy_settings(),
     )

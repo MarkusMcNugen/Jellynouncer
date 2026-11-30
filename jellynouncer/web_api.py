@@ -1720,48 +1720,6 @@ async def get_notifications(
         raise HTTPException(status_code=500, detail=f"Failed to fetch notifications: {str(e)}")
 
 
-@app.get("/api/notifications/history")
-async def get_notifications_history(
-    page: int = Query(1, ge=1),
-    limit: int = Query(50, ge=1, le=100),
-    hours: int = Query(4, ge=1, le=24),
-    current_user: Optional[Dict] = Depends(check_auth_required)
-):
-    """Get notification history (alias endpoint for compatibility)"""
-    logger.debug(f"[API] Notifications history requested - page: {page}, limit: {limit}, hours: {hours}")
-    
-    try:
-        if web_service.web_db:
-            # Calculate offset for pagination
-            offset = (page - 1) * limit
-            
-            # Get total count (for pagination info)
-            all_notifications = await web_service.web_db.get_recent_notifications(limit=1000, hours=hours)
-            total_count = len(all_notifications)
-            
-            # Get paginated subset
-            paginated_notifications = all_notifications[offset:offset + limit]
-            
-            return {
-                "notifications": paginated_notifications,
-                "page": page,
-                "limit": limit,
-                "total": total_count,
-                "total_pages": (total_count + limit - 1) // limit  # Ceiling division
-            }
-        else:
-            return {
-                "notifications": [],
-                "page": 1,
-                "limit": limit,
-                "total": 0,
-                "total_pages": 0
-            }
-    except Exception as e:
-        logger.error(f"[API] Error fetching notification history: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to fetch notification history: {str(e)}")
-
-
 @app.get("/api/overview", response_model=OverviewStats)
 async def get_overview(current_user: Optional[Dict] = Depends(check_auth_required)):
     """Get overview statistics"""

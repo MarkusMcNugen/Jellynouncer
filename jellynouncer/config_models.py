@@ -75,6 +75,10 @@ def is_discord_webhook_url(url: Optional[str]) -> bool:
 HIDDEN = "***HIDDEN***"
 HIDDEN_VALUES = frozenset({HIDDEN, "**HIDDEN**"})
 
+# Environment variables a library set in this process, with the value it set: tmdbv3api keeps its API key in
+# TMDB_API_KEY. A variable still holding that value is the library's, not a configuration override.
+LIBRARY_ENVIRONMENT: Dict[str, str] = {}
+
 # The configuration's secrets, as key paths into its dict form; "*" matches every webhook name.
 SECRET_FIELDS = (
     ("jellyfin", "api_key"),
@@ -1035,7 +1039,8 @@ class MetadataServiceConfig(BaseModel):
 
     enabled: bool = Field(default=False, description="Whether metadata service is enabled")
     api_key: Optional[str] = Field(default=None, description="API key for the service")
-    base_url: str = Field(..., description="Base URL for the service API")
+    base_url: Optional[str] = Field(default=None, description="Accepted and not read; each client uses its "
+                                                              "library's own address")
 
 
 class TVDBConfig(BaseModel):
@@ -1509,7 +1514,7 @@ class ConfigurationValidator:
             'TMDB_API_KEY': ['metadata_services', 'tmdb', 'api_key'],
             'TVDB_API_KEY': ['metadata_services', 'tvdb', 'api_key'],
             'TVDB_SUBSCRIBER_PIN': ['metadata_services', 'tvdb', 'subscriber_pin'],
-            'TVDB_CACHE_TTL_HOURS': ['metadata_services', 'tvdb', 'cache_ttl_hours'],
+            'TVDB_CACHE_TTL_HOURS': ['metadata_services', 'tvdb_cache_ttl_hours'],
             # New notification filter options
             'FILTER_RENAMES': ['notifications', 'filter_renames'],
             'FILTER_DELETES': ['notifications', 'filter_deletes'],
@@ -1531,7 +1536,7 @@ class ConfigurationValidator:
 
         for env_var, path in env_mappings.items():
             value = os.environ.get(env_var)
-            if value:
+            if value and value != LIBRARY_ENVIRONMENT.get(env_var):
                 # Navigate/create nested structure
                 current = config_data
                 for key in path[:-1]:

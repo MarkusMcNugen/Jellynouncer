@@ -30,6 +30,7 @@ import asyncio
 from tmdbv3api import TMDb, Movie, TV, Season, Episode, Search, Configuration
 from tmdbv3api.exceptions import TMDbException
 
+from .config_models import LIBRARY_ENVIRONMENT
 from .media_models import MediaItem
 from .utils import get_logger
 
@@ -234,6 +235,11 @@ class TMDbAPI:
         try:
             # Initialize TMDb client
             self.tmdb = TMDb()
+            # tmdbv3api keeps its key in the TMDB_API_KEY environment variable; recorded as the library's value
+            # unless the user set the variable to something else, so configuration reads do not take it for an
+            # override
+            if os.environ.get("TMDB_API_KEY") in (None, LIBRARY_ENVIRONMENT.get("TMDB_API_KEY")):
+                LIBRARY_ENVIRONMENT["TMDB_API_KEY"] = self.api_key
             self.tmdb.api_key = self.api_key
             self.tmdb.language = 'en-US'  # Default language
 

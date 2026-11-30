@@ -19,11 +19,12 @@ Version: 1.0.0
 License: MIT
 """
 
+import logging
 import os
 import sys
-import asyncio
 import signal
 import platform
+import time
 from multiprocessing import Process, set_start_method
 from typing import Optional
 
@@ -41,6 +42,11 @@ if platform.system() == 'Windows':
 
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
+
+
+def log_directory() -> str:
+    """LOG_DIR when set; otherwise /app/logs in the container and ./logs outside it."""
+    return os.environ.get("LOG_DIR") or ("/app/logs" if os.path.exists('/.dockerenv') else "logs")
 
 
 class ServiceLauncher:
@@ -61,9 +67,7 @@ class ServiceLauncher:
             
             # Setup logging for the subprocess but skip the banner
             log_level = os.environ.get("LOG_LEVEL", "INFO")
-            log_dir = os.environ.get("LOG_DIR", "/app/logs")
-            if not os.path.exists('/.dockerenv'):
-                log_dir = "logs"
+            log_dir = log_directory()
             
             # Import here since subprocess needs fresh import
             from jellynouncer.utils import setup_logging, get_logger
@@ -91,7 +95,7 @@ class ServiceLauncher:
             import traceback
             try:
                 logger = get_logger("launcher.webhook")
-            except:
+            except Exception:
                 # Fallback if logger isn't available
                 print(f"Webhook service failed: {e}")
                 traceback.print_exc()
@@ -112,9 +116,7 @@ class ServiceLauncher:
             
             # Setup logging for the subprocess but skip the banner
             log_level = os.environ.get("LOG_LEVEL", "INFO")
-            log_dir = os.environ.get("LOG_DIR", "/app/logs")
-            if not os.path.exists('/.dockerenv'):
-                log_dir = "logs"
+            log_dir = log_directory()
             print(f"[WEB SUBPROCESS] Log config: level={log_level}, dir={log_dir}")
             
             # Import here since subprocess needs fresh import
@@ -176,7 +178,7 @@ class ServiceLauncher:
                 main_logger = get_logger("launcher.web")
                 main_logger.error(f"Web service failed: {e}")
                 main_logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            except:
+            except Exception:
                 # Fallback if logger isn't available
                 print(f"Web service failed: {e}")
                 traceback.print_exc()
@@ -220,16 +222,33 @@ class ServiceLauncher:
         if self.logger:
             self.logger.info("All services stopped")
     
+    def supervise(self) -> None:
+        """
+        Waits while both services run. A service that stops while the launcher is not shutting down stops the other
+        and the launcher: with exit code 0 when a stop signal ended it (a signal can reach a service before the
+        launcher's own handler runs), else with exit code 1.
+        """
+        self.running = True
+        while self.running:
+            for process, name in ((self.webhook_process, "Webhook service"), (self.web_process, "Web interface")):
+                if process.is_alive() or not self.running:
+                    continue
+                if process.exitcode in (-signal.SIGTERM, -signal.SIGINT):
+                    self.logger.info(f"{name} stopped by a signal, shutting down")
+                    self.shutdown()
+                    return
+                self.logger.error(f"{name} died unexpectedly (exit code {process.exitcode})")
+                self.shutdown()
+                sys.exit(1)
+            time.sleep(1)
+
     def run(self):
         """Main entry point to run both services"""
         try:
             # Setup logging
             log_level = os.environ.get("LOG_LEVEL", "INFO")
-            log_dir = os.environ.get("LOG_DIR", "/app/logs")
-            if not os.path.exists('/.dockerenv'):
-                log_dir = "logs"
             # The webhook service owns jellynouncer.log and rotates it; the launcher appends to it
-            setup_logging(log_level, log_dir, file_owner=False)
+            setup_logging(log_level, log_directory(), file_owner=False)
 
             # Now initialize the logger after setup_logging
             self.logger = get_logger("launcher")
@@ -264,26 +283,8 @@ class ServiceLauncher:
                 self.web_process.start()
                 
                 self.logger.info("Both services started successfully")
-                self.logger.info("Webhook Service: http://localhost:1984")
-                self.logger.info("Web Interface: http://localhost:1985")
-                
-                # Wait for both processes
-                self.running = True
-                while self.running:
-                    # Check if processes are still alive
-                    if not self.webhook_process.is_alive():
-                        self.logger.error("Webhook service died unexpectedly")
-                        self.shutdown()
-                        sys.exit(1)
-                    
-                    if not self.web_process.is_alive():
-                        self.logger.error("Web interface died unexpectedly")
-                        self.shutdown()
-                        sys.exit(1)
-                    
-                    # Sleep briefly to avoid busy waiting
-                    asyncio.run(asyncio.sleep(1))
-                    
+                self.supervise()
+
             elif run_mode == "webhook":
                 # Run only webhook service
                 self.logger.info("Running webhook service only")
@@ -302,10 +303,11 @@ class ServiceLauncher:
                 sys.exit(1)
                 
         except KeyboardInterrupt:
-            self.logger.info("Keyboard interrupt received")
+            (self.logger or logging.getLogger("jellynouncer.launcher")).info("Keyboard interrupt received")
             self.shutdown()
         except Exception as e:
-            self.logger.error(f"Launcher error: {e}")
+            # Logging may not be set up yet when setting it up is what failed
+            (self.logger or logging.getLogger("jellynouncer.launcher")).error(f"Launcher error: {e}", exc_info=True)
             self.shutdown()
             sys.exit(1)
 

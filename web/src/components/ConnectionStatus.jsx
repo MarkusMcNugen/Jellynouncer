@@ -28,11 +28,6 @@ const ConnectionStatus = () => {
     // Check every 30 seconds
     const interval = setInterval(checkConnections, 30000);
 
-    // WebSocket connection for real-time status (future enhancement)
-    // const ws = new WebSocket(`ws://${window.location.hostname}:1985/ws`);
-    // ws.onopen = () => setWebApiStatus('online');
-    // ws.onclose = () => setWebApiStatus('offline');
-
     return () => {
       clearInterval(interval);
     };

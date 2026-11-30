@@ -33,6 +33,19 @@ from .config_models import DatabaseConfig
 from .database_models import DatabaseItem
 from .utils import get_logger
 
+# DatabaseItem fields stored in media_items as JSON text.
+JSON_LIST_FIELDS = ("subtitle_languages", "subtitle_formats")
+
+
+def _decode_json_list(value: Optional[str]) -> Optional[List[str]]:
+    """Returns the list stored as JSON text, None for an empty column, and [] for text that is not JSON."""
+    if not value:
+        return None
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return []
+
 
 class DatabaseManager:
     """
@@ -457,9 +470,8 @@ class DatabaseManager:
                     # Add the actual content hash from the property
                     item_dict['content_hash'] = item.content_hash
 
-                # Serialize list fields to JSON strings
-                for field in ['genres', 'studios', 'tags', 'artists', 'subtitle_languages', 'subtitle_formats']:
-                    if field in item_dict and item_dict[field] is not None:
+                for field in JSON_LIST_FIELDS:
+                    if item_dict.get(field) is not None:
                         item_dict[field] = json.dumps(item_dict[field])
 
                 # Handle timestamp based on update_timestamp parameter
@@ -543,15 +555,8 @@ class DatabaseManager:
                     # Convert row to dictionary
                     item_dict = dict(row)
 
-                    # Deserialize JSON fields back to lists
-                    for field in ['genres', 'studios', 'tags', 'artists', 'subtitle_languages', 'subtitle_formats']:
-                        if item_dict[field]:
-                            try:
-                                item_dict[field] = json.loads(item_dict[field])
-                            except json.JSONDecodeError:
-                                item_dict[field] = []
-                        else:
-                            item_dict[field] = None
+                    for field in JSON_LIST_FIELDS:
+                        item_dict[field] = _decode_json_list(item_dict.get(field))
 
                     # Remove content_hash from dict as it's already computed in DatabaseItem
                     if 'content_hash' in item_dict:
@@ -675,10 +680,8 @@ class DatabaseManager:
                                         # Only set new timestamp for truly new items
                                         item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
                                 
-                                # Optimize JSON serialization with set lookup
-                                json_fields = {'genres', 'studios', 'tags', 'artists', 'subtitle_languages', 'subtitle_formats'}
-                                for field in json_fields:
-                                    if field in item_dict and item_dict[field] is not None:
+                                for field in JSON_LIST_FIELDS:
+                                    if item_dict.get(field) is not None:
                                         item_dict[field] = json.dumps(item_dict[field])
                                 
                                 if columns is None:
@@ -735,9 +738,8 @@ class DatabaseManager:
                                         # Only set new timestamp for truly new items
                                         item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
                                 
-                                json_fields = {'genres', 'studios', 'tags', 'artists', 'subtitle_languages', 'subtitle_formats'}
-                                for field in json_fields:
-                                    if field in item_dict and item_dict[field] is not None:
+                                for field in JSON_LIST_FIELDS:
+                                    if item_dict.get(field) is not None:
                                         item_dict[field] = json.dumps(item_dict[field])
                                 
                                 placeholders = ','.join('?' * len(item_dict))
@@ -825,15 +827,8 @@ class DatabaseManager:
                 for row in rows:
                     item_dict = dict(row)
 
-                    # Deserialize JSON fields
-                    for field in ['genres', 'studios', 'tags', 'artists', 'subtitle_languages', 'subtitle_formats']:
-                        if item_dict.get(field):
-                            try:
-                                item_dict[field] = json.loads(item_dict[field])
-                            except json.JSONDecodeError:
-                                item_dict[field] = []
-                        else:
-                            item_dict[field] = None
+                    for field in JSON_LIST_FIELDS:
+                        item_dict[field] = _decode_json_list(item_dict.get(field))
 
                     # Remove content_hash from dict as it's already computed in DatabaseItem
                     if 'content_hash' in item_dict:

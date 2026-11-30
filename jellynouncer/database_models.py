@@ -20,7 +20,7 @@ License: MIT
 
 import hashlib
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields, asdict
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
@@ -324,7 +324,9 @@ class DatabaseItem:
     def from_dict(cls, data: Dict[str, Any]) -> 'DatabaseItem':
         """
         Create DatabaseItem from dictionary (database row).
-        
+
+        Keys that are not constructor fields, such as columns an older schema added, are ignored.
+
         Args:
             data: Dictionary with field values
             
@@ -335,8 +337,8 @@ class DatabaseItem:
         content_hash = data.pop('content_hash', None)
         timestamp_created = data.pop('timestamp_created', None)
         
-        # Create instance
-        instance = cls(**data)
+        init_fields = {f.name for f in fields(cls) if f.init}
+        instance = cls(**{key: value for key, value in data.items() if key in init_fields})
         
         # Set computed fields directly using setattr to avoid IDE warnings
         if content_hash:

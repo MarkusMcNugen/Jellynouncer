@@ -39,6 +39,7 @@ from .metadata_services import MetadataService
 from .change_detector import ChangeDetector
 from .utils import get_logger
 from .sync_progress import SyncProgressDisplay
+from .template_files import refresh_unmodified_templates
 from .web_database import WebDatabaseManager
 
 
@@ -286,6 +287,12 @@ class WebhookService:
                     connector=connector,
                     timeout=timeout
                 )
+                try:
+                    refreshed = refresh_unmodified_templates(self.config.templates.directory)
+                    if refreshed:
+                        self.logger.info(f"Updated unedited templates to this release's versions: {', '.join(refreshed)}")
+                except OSError as e:
+                    self.logger.warning(f"Could not update unedited templates: {e}")
                 self.discord = DiscordNotifier(self.config.discord)
                 await self.discord.initialize(session, self.config.jellyfin, self.config.templates, self.config.notifications)
                 self.logger.info("Discord notification manager initialized")

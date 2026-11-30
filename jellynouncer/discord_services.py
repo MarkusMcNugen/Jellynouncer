@@ -30,6 +30,7 @@ import time
 import logging
 import re
 from datetime import datetime, timezone
+import re
 from typing import Dict, Any, Optional, List, Tuple
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -53,6 +54,12 @@ class PendingNotification:
     changes: List[Dict[str, Any]] = field(default_factory=list)
     metadata: Optional[Dict[str, Any]] = None
     thumbnail_url: Optional[str] = None
+
+
+def webhook_label(url: Optional[str]) -> str:
+    """A Discord webhook as logs name it: by its id, never by its URL, whose token is the secret."""
+    match = re.search(r"/webhooks/(\d+)/", url or "")
+    return f"webhook {match.group(1)}" if match else "webhook"
 
 
 def shipped_template_name(setting: str) -> str:
@@ -1643,7 +1650,7 @@ class DiscordNotifier:
 
         # Check if we've exceeded the rate limit (30 requests per minute)
         if len(rate_limit_info["requests"]) >= 30:
-            self.logger.warning(f"Rate limit reached for webhook: {webhook_url}")
+            self.logger.warning(f"Rate limit reached for {webhook_label(webhook_url)}")
             return True
 
         return False
@@ -1685,7 +1692,7 @@ class DiscordNotifier:
             # Payload debugging
             self._log_discord_payload_debug(webhook_url, data, item_name)
 
-            self.logger.debug(f"Sending webhook to Discord: {webhook_url}")
+            self.logger.debug(f"Sending to Discord {webhook_label(webhook_url)}")
 
             async with self.session.post(webhook_url, json=data) as response:
                 # Track this request for rate limiting

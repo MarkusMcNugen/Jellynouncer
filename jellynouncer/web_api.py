@@ -1556,16 +1556,14 @@ async def change_password(change: PasswordChange, current_user: Dict = Depends(g
 
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
 async def register(user_create: UserCreate, current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Register a new user (requires auth if enabled)"""
-    # Check if auth is enabled
-    settings = await web_service.web_db.get_security_settings()
-    
-    if settings["auth_enabled"] and not current_user:
+    """Creates another account. Only a signed-in user can, whether or not sign-in is required; the first account
+    comes from /api/auth/setup."""
+    if not current_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required to create users"
+            detail="Sign in to create accounts"
         )
-    
+
     try:
         user_id = await web_service.web_db.create_user(
             user_create.username, 
@@ -1573,14 +1571,13 @@ async def register(user_create: UserCreate, current_user: Optional[Dict] = Depen
             user_create.email
         )
         
-        if current_user:
-            await web_service.web_db.log_audit(
-                current_user.get("user_id"), 
-                "user_created", 
-                f"Created user: {user_create.username}",
-                None
-            )
-        
+        await web_service.web_db.log_audit(
+            current_user.get("user_id"),
+            "user_created",
+            f"Created user: {user_create.username}",
+            None
+        )
+
         return {"message": "User created successfully", "user_id": user_id}
         
     except ValueError as e:

@@ -158,3 +158,21 @@ async def test_health_reports_the_webhook_service(monkeypatch):
     assert (await web_api.health_check())["webhook_service"] == "offline"
     monkeypatch.setattr(web_api.web_service, "config", None)
     assert (await web_api.health_check())["webhook_service"] == "unknown"
+
+
+async def test_no_account_is_created_without_signing_in_while_sign_in_is_off(web_db, monkeypatch):
+    monkeypatch.setattr(web_api.web_service, "web_db", web_db)
+    assert (await web_db.get_security_settings())["auth_enabled"] is False
+
+    with pytest.raises(web_api.HTTPException) as refused:
+        await web_api.register(web_api.UserCreate(username="intruder", password=PASSWORD), current_user=None)
+
+    assert refused.value.status_code == 401
+    assert await web_db.count_users() == 0
+
+
+async def test_a_signed_in_user_creates_another_account(admin):
+    created = await web_api.register(web_api.UserCreate(username="second", password=PASSWORD), current_user=admin.user)
+
+    assert created["user_id"] != admin.user["user_id"]
+    assert await admin.db.count_users() == 2

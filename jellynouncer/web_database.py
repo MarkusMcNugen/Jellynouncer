@@ -613,7 +613,8 @@ class WebDatabaseManager:
                 updates.get("deletes_filtered", 0),
                 updates.get("mass_renames_caught", 0),
                 updates.get("movies", 0),
-                updates.get("series", 0),  # Use series instead of tv_shows
+                updates.get("series", 0),
+                updates.get("seasons", 0),
                 updates.get("episodes", 0),
                 updates.get("music", 0),
                 updates.get("sent_to_default", 0),

@@ -52,121 +52,17 @@ import jwt
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-# Add early debug logging before any imports
-print(f"[WEB_API MODULE] Starting web_api.py import (Python {sys.version})", flush=True)
-
-# Import Jellynouncer modules
-print("[WEB_API MODULE] Importing config_models...", flush=True)
-try:
-    from jellynouncer.config_models import (
-        ConfigurationValidator, HIDDEN, is_discord_webhook_url, is_placeholder, secret_slots,
-        validation_error_summary
-    )
-    print("[WEB_API MODULE] config_models imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing config_models: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
-
-print("[WEB_API MODULE] Importing utils...", flush=True)
-try:
-    from jellynouncer.utils import get_web_logger, setup_web_logging
-    print("[WEB_API MODULE] utils imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing utils: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
-
-print("[WEB_API MODULE] Importing backup_manager...", flush=True)
-try:
-    from jellynouncer.backup_manager import BackupManager, BackupPaths
-    print("[WEB_API MODULE] backup_manager imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing backup_manager: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
-
-# Log early to catch import issues
-print("[WEB_API MODULE] Setting up early logger...", flush=True)
-try:
-    early_logger = get_web_logger("jellynouncer.web_api.imports")
-    early_logger.debug("Starting Jellynouncer module imports...")
-    print("[WEB_API MODULE] Early logger setup complete", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR setting up early logger: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    # Continue anyway
-    early_logger = None
-
-try:
-    print("[WEB_API MODULE] Attempting to import WebhookService...", flush=True)
-    from jellynouncer.webhook_service import WebhookService
-    if early_logger:
-        early_logger.debug("WebhookService imported successfully")
-    print("[WEB_API MODULE] WebhookService imported successfully", flush=True)
-except ImportError as e:
-    if early_logger:
-        early_logger.error(f"Failed to import WebhookService: {e}")
-    print(f"[WEB_API MODULE] Failed to import WebhookService (non-fatal): {e}", flush=True)
-    WebhookService = None
-
-try:
-    print("[WEB_API MODULE] Attempting to import JellyfinAPI...", flush=True)
-    from jellynouncer.jellyfin_api import JellyfinAPI
-    if early_logger:
-        early_logger.debug("JellyfinAPI imported successfully")
-    print("[WEB_API MODULE] JellyfinAPI imported successfully", flush=True)
-except ImportError as e:
-    if early_logger:
-        early_logger.error(f"Failed to import JellyfinAPI: {e}")
-    print(f"[WEB_API MODULE] Failed to import JellyfinAPI (non-fatal): {e}", flush=True)
-    JellyfinAPI = None
-
-try:
-    print("[WEB_API MODULE] Attempting to import DatabaseManager...", flush=True)
-    from jellynouncer.database_manager import DatabaseManager
-    if early_logger:
-        early_logger.debug("DatabaseManager imported successfully")
-    print("[WEB_API MODULE] DatabaseManager imported successfully", flush=True)
-except ImportError as e:
-    if early_logger:
-        early_logger.error(f"Failed to import DatabaseManager: {e}")
-    print(f"[WEB_API MODULE] Failed to import DatabaseManager (non-fatal): {e}", flush=True)
-    DatabaseManager = None
-
-print("[WEB_API MODULE] Importing ssl_manager...", flush=True)
-try:
-    from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
-    print("[WEB_API MODULE] ssl_manager imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing ssl_manager: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
-
-print("[WEB_API MODULE] Importing security_middleware...", flush=True)
-try:
-    from jellynouncer.security_middleware import proxy_settings, setup_security_middleware
-    print("[WEB_API MODULE] security_middleware imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing security_middleware: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
-
-print("[WEB_API MODULE] Importing web_database...", flush=True)
-try:
-    from jellynouncer.web_database import WebDatabaseManager
-    print("[WEB_API MODULE] web_database imported successfully", flush=True)
-except Exception as e:
-    print(f"[WEB_API MODULE] ERROR importing web_database: {e}", flush=True)
-    import traceback
-    traceback.print_exc()
-    raise
+from jellynouncer.backup_manager import BackupManager, BackupPaths
+from jellynouncer.config_models import (
+    ConfigurationValidator, HIDDEN, is_discord_webhook_url, is_placeholder, secret_slots, validation_error_summary
+)
+from jellynouncer.database_manager import DatabaseManager
+from jellynouncer.jellyfin_api import JellyfinAPI
+from jellynouncer.security_middleware import proxy_settings, setup_security_middleware
+from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
+from jellynouncer.utils import get_web_logger, setup_web_logging
+from jellynouncer.web_database import WebDatabaseManager
+from jellynouncer.webhook_service import WebhookService
 
 from jellynouncer.jwt_secret import jwt_secret
 from jellynouncer.template_files import (
@@ -175,9 +71,6 @@ from jellynouncer.template_files import (
     template_path,
 )
 
-if early_logger:
-    early_logger.debug("All imports completed")
-print("[WEB_API MODULE] All module imports completed successfully", flush=True)
 
 # Constants
 WEB_DB_PATH = "data/web_interface.db"

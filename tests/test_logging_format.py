@@ -53,6 +53,10 @@ def test_sync_progress_is_not_written_to_standard_output_without_a_terminal(tmp_
     assert out == ""
 
 
+def test_importing_the_web_interface_prints_nothing(tmp_path):
+    assert run("import jellynouncer.web_api\n", tmp_path) == ""
+
+
 def test_a_process_that_does_not_own_the_log_file_does_not_rotate_it(tmp_path):
     out = run("import logging, sys\n"
               "from jellynouncer.utils import setup_logging\n"

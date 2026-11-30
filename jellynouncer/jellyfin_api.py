@@ -347,7 +347,7 @@ class JellyfinAPI:
         try:
             # First try to get public system info which contains version
             try:
-                public_info = self.client.jellyfin.try_server()
+                public_info = await asyncio.to_thread(self.client.jellyfin.try_server)
                 if public_info:
                     self.logger.debug("Successfully retrieved public system information")
                     self.logger.debug(f"Public system info response type: {type(public_info)}")
@@ -368,7 +368,7 @@ class JellyfinAPI:
                 self.logger.debug(f"Could not get public system info: {e}")
             
             # Fallback to configuration endpoint (doesn't have version but better than nothing)
-            response = self.client.jellyfin.get_system_info()
+            response = await asyncio.to_thread(self.client.jellyfin.get_system_info)
             if response:
                 self.logger.debug("Successfully retrieved system configuration")
                 self.logger.debug(f"System config response type: {type(response)}")
@@ -429,7 +429,7 @@ class JellyfinAPI:
 
         try:
             # Request comprehensive item data with all metadata fields
-            response = self.client.jellyfin.get_item(item_id)
+            response = await asyncio.to_thread(self.client.jellyfin.get_item, item_id)
 
             if response:
                 self.logger.debug(f"Retrieved item: {response.get('Name', 'Unknown')} ({item_id})")
@@ -509,7 +509,7 @@ class JellyfinAPI:
             
             # Get user statistics
             try:
-                users = self.client.jellyfin.get_users()
+                users = await asyncio.to_thread(self.client.jellyfin.get_users)
                 stats['total_users'] = len(users) if users else 0
                 # Count active users (logged in within last 30 days)
                 active_count = 0
@@ -525,7 +525,7 @@ class JellyfinAPI:
             
             # Get library statistics
             try:
-                libraries = self.client.jellyfin.get_views()
+                libraries = await asyncio.to_thread(self.client.jellyfin.get_views)
                 library_stats = {}
                 total_items = 0
                 movie_count = 0
@@ -541,51 +541,51 @@ class JellyfinAPI:
                 # This matches how we sync - getting everything recursively
                 try:
                     # Movies
-                    all_movies = self.client.jellyfin.user_items(
+                    all_movies = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Movie'}
                     )
                     movie_count = all_movies.get('TotalRecordCount', 0) if all_movies else 0
                     self.logger.debug(f"Total movies: {movie_count}")
                     
                     # TV Content
-                    all_series = self.client.jellyfin.user_items(
+                    all_series = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Series'}
                     )
                     series_count = all_series.get('TotalRecordCount', 0) if all_series else 0
                     self.logger.debug(f"Total series: {series_count}")
                     
-                    all_seasons = self.client.jellyfin.user_items(
+                    all_seasons = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Season'}
                     )
                     season_count = all_seasons.get('TotalRecordCount', 0) if all_seasons else 0
                     self.logger.debug(f"Total seasons: {season_count}")
                     
-                    all_episodes = self.client.jellyfin.user_items(
+                    all_episodes = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Episode'}
                     )
                     episode_count = all_episodes.get('TotalRecordCount', 0) if all_episodes else 0
                     self.logger.debug(f"Total episodes: {episode_count}")
                     
                     # Music
-                    all_music = self.client.jellyfin.user_items(
+                    all_music = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Audio'}
                     )
                     music_count = all_music.get('TotalRecordCount', 0) if all_music else 0
                     self.logger.debug(f"Total music tracks: {music_count}")
                     
-                    all_albums = self.client.jellyfin.user_items(
+                    all_albums = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'MusicAlbum'}
                     )
                     music_album_count = all_albums.get('TotalRecordCount', 0) if all_albums else 0
                     self.logger.debug(f"Total music albums: {music_album_count}")
                     
                     # Other media types
-                    all_photos = self.client.jellyfin.user_items(
+                    all_photos = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Photo'}
                     )
                     photo_count = all_photos.get('TotalRecordCount', 0) if all_photos else 0
                     
-                    all_books = self.client.jellyfin.user_items(
+                    all_books = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Book'}
                     )
                     book_count = all_books.get('TotalRecordCount', 0) if all_books else 0
@@ -601,7 +601,7 @@ class JellyfinAPI:
                         
                         # Get item count for this library
                         try:
-                            lib_items = self.client.jellyfin.user_items(
+                            lib_items = await asyncio.to_thread(self.client.jellyfin.user_items,
                                 params={
                                     'ParentId': lib_id,
                                     'Recursive': True,
@@ -653,7 +653,7 @@ class JellyfinAPI:
             
             # Get plugin info
             try:
-                plugins = self.client.jellyfin.get_plugins()
+                plugins = await asyncio.to_thread(self.client.jellyfin.get_plugins)
                 if plugins:
                     plugin_list = []
                     for plugin in plugins:
@@ -749,7 +749,7 @@ class JellyfinAPI:
             # Get initial count to determine adaptive batch size
             if batch_size is None:
                 # Make a small request to get total count
-                initial_response = self.client.jellyfin.user_items(
+                initial_response = await asyncio.to_thread(self.client.jellyfin.user_items,
                     params={
                         'StartIndex': 0,
                         'Limit': 1,
@@ -793,7 +793,7 @@ class JellyfinAPI:
                     if start_index > 0:  # No delay for first request
                         await asyncio.sleep(api_request_delay)
                     
-                    response = self.client.jellyfin.user_items(
+                    response = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={
                             'StartIndex': start_index,
                             'Limit': batch_size,
@@ -910,7 +910,7 @@ class JellyfinAPI:
             
             # Get initial count to determine adaptive batch size if not specified
             if batch_size is None:
-                initial_response = self.client.jellyfin.user_items(
+                initial_response = await asyncio.to_thread(self.client.jellyfin.user_items,
                     params={
                         'StartIndex': 0,
                         'Limit': 1,
@@ -947,7 +947,7 @@ class JellyfinAPI:
                     if start_index > 0:  # No delay for first request
                         await asyncio.sleep(api_request_delay)
                     
-                    response = self.client.jellyfin.user_items(
+                    response = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={
                             'StartIndex': start_index,
                             'Limit': batch_size,
@@ -2094,7 +2094,7 @@ class JellyfinAPI:
 
             # Test item retrieval capability (try to get first item)
             try:
-                response = self.client.jellyfin.user_items(
+                response = await asyncio.to_thread(self.client.jellyfin.user_items,
                     params={
                         'Limit': 1
                     }

@@ -21,6 +21,7 @@ Version: 1.0.0
 License: MIT
 """
 
+import asyncio
 import os
 import logging
 from typing import Dict, Any, Optional, List
@@ -239,7 +240,12 @@ class OMDbAPI:
             self.client = omdb.OMDBClient(apikey=self.api_key)
             self.logger.info("OMDb API initialized successfully")
 
-    def _make_request(self, **kwargs) -> Optional[Dict[str, Any]]:
+    async def _make_request(self, **kwargs) -> Optional[Dict[str, Any]]:
+        """Runs an OMDb request in a worker thread: the omdb library is synchronous and would otherwise hold the
+        event loop, and every webhook and request with it, for the whole HTTP round trip."""
+        return await asyncio.to_thread(self._request_now, **kwargs)
+
+    def _request_now(self, **kwargs) -> Optional[Dict[str, Any]]:
         """
         Make OMDb API request with error handling and retry logic.
         """
@@ -425,7 +431,7 @@ class OMDbAPI:
             if item.imdb_id:
                 # Prefer IMDb ID for most accurate results
                 self.logger.debug(f"Fetching OMDb data by IMDb ID: {item.imdb_id}")
-                response = self._make_request(imdbid=item.imdb_id)
+                response = await self._make_request(imdbid=item.imdb_id)
 
             elif item.item_type == "Episode" and item.series_name:
                 # For episodes, try to get specific episode data
@@ -433,7 +439,7 @@ class OMDbAPI:
                     f"Fetching OMDb episode data: {item.series_name} "
                     f"S{item.season_number}E{item.episode_number}"
                 )
-                response = self._make_request(
+                response = await self._make_request(
                     title=item.series_name,
                     season=item.season_number,
                     episode=item.episode_number,
@@ -446,7 +452,7 @@ class OMDbAPI:
                     f"Fetching OMDb season data: {item.series_name} "
                     f"Season {item.season_number}"
                 )
-                response = self._make_request(
+                response = await self._make_request(
                     title=item.series_name,
                     season=item.season_number,
                     media_type="series"
@@ -455,7 +461,7 @@ class OMDbAPI:
             elif item.item_type == "Series" and item.name:
                 # For series, get series-level data
                 self.logger.debug(f"Fetching OMDb series data: {item.name}")
-                response = self._make_request(
+                response = await self._make_request(
                     title=item.name,
                     media_type="series",
                     year=item.year if item.year else None
@@ -465,7 +471,7 @@ class OMDbAPI:
                 # Fallback to title search
                 self.logger.debug(f"Fetching OMDb data by title: {item.name}")
                 omdb_media_type = "movie" if item.item_type == "Movie" else None
-                response = self._make_request(
+                response = await self._make_request(
                     title=item.name,
                     year=item.year if item.year else None,
                     media_type=omdb_media_type
@@ -505,9 +511,9 @@ class OMDbAPI:
             return None
 
         if imdb_id:
-            response = self._make_request(imdbid=imdb_id)
+            response = await self._make_request(imdbid=imdb_id)
         elif title:
-            response = self._make_request(title=title, year=year, media_type="movie")
+            response = await self._make_request(title=title, year=year, media_type="movie")
         else:
             self.logger.error("Either imdb_id or title must be provided")
             return None
@@ -532,9 +538,9 @@ class OMDbAPI:
             return None
 
         if imdb_id:
-            response = self._make_request(imdbid=imdb_id)
+            response = await self._make_request(imdbid=imdb_id)
         elif title:
-            response = self._make_request(title=title, year=year, media_type="series")
+            response = await self._make_request(title=title, year=year, media_type="series")
         else:
             self.logger.error("Either imdb_id or title must be provided")
             return None
@@ -558,7 +564,7 @@ class OMDbAPI:
         if not self.enabled:
             return None
 
-        response = self._make_request(
+        response = await self._make_request(
             title=series_title,
             season=season,
             episode=episode,
@@ -582,7 +588,7 @@ class OMDbAPI:
         if not self.enabled:
             return None
 
-        response = self._make_request(title=series_title, season=season)
+        response = await self._make_request(title=series_title, season=season)
 
         if response:
             # Parse each episode in the season

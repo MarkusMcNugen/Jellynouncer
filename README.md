@@ -127,7 +127,7 @@ The webhook service on port 1984 serves plain HTTP; keep it on a network Jellyfi
 
 ## Configuration
 
-Settings come from the defaults, then `/app/config/config.json`, then environment variables, the later winning. The web interface edits `config.json`; a setting that also has an environment variable takes the variable's value again at the next start. The [configuration guide](config/README.md) covers every setting.
+Settings come from the defaults, then `/app/config/config.json`, then environment variables, the later winning. The web interface edits `config.json`, and a save applies without a restart, apart from the `server`, `web_interface` and `ssl` settings and the database location, which apply at the next start. A setting that also has an environment variable keeps the variable's value. The [configuration guide](config/README.md) covers every setting.
 
 <details>
 <summary><b>Environment variables</b></summary>
@@ -142,7 +142,7 @@ Settings come from the defaults, then `/app/config/config.json`, then environmen
 | `LOG_DIR` | where the logs are written, `/app/logs` by default |
 | `TZ` | the time zone of log times and backup schedules |
 | `PUID`, `PGID` | the user and group the services run as, 1000 by default |
-| `JELLYNOUNCER_RUN_MODE` | `all` (the default), `webhook` or `web`: which services the container runs |
+| `JELLYNOUNCER_RUN_MODE` | `all` (the default), `webhook` or `web`: which services the container runs; the image's health check follows it |
 | `JWT_SECRET_KEY` | the secret that signs sign-in tokens; when unset, one is generated once and kept in `/app/data` |
 | `FORWARDED_ALLOW_IPS` | the proxy addresses trusted for `X-Forwarded-*` headers, as addresses or CIDR ranges separated by commas |
 | `FILTER_RENAMES`, `FILTER_DELETES` | `false` announces renamed files, or deletions without the 30-second hold |

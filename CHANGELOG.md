@@ -12,6 +12,8 @@ What changed in each Jellynouncer release.
 - Passwords are stored in a new form. Each existing account's password is converted at its next sign-in, with nothing to do.
 - Client addresses behind a reverse proxy are read from `X-Forwarded-For` only when the proxy's address is in `FORWARDED_ALLOW_IPS`, which defaults to loopback and the private networks.
 - Statistics recorded before this release counted some events several times and left others out. Hours recorded after the upgrade are counted correctly, and the earlier hours leave the dashboard's 24-hour view within a day.
+- The image no longer sets `PORT`, `LOG_LEVEL` or `JELLYNOUNCER_RUN_MODE`, so `config.json`'s `server.port`, `server.log_level` and `server.run_mode` now take effect; a container that relied on the image's values gets the same defaults from the code. Set `JELLYNOUNCER_RUN_MODE` for a single-service container, since the health check follows it.
+- Settings saved in the web interface now apply without a restart, apart from the `server`, `web_interface` and `ssl` settings and the database location.
 
 ### Security
 
@@ -30,6 +32,8 @@ What changed in each Jellynouncer release.
 - With webhook authentication on, the webhook endpoint accepts only webhook API keys.
 - Responses carry a stricter Content-Security-Policy, HSTS for the host alone, and `X-XSS-Protection: 0`.
 - Routes that skipped sign-in are gone: the SSL settings, CSR, certificate upload and test routes that were registered at startup without authentication.
+- Saving the Configuration page no longer turns webhook authentication off, or sign-in that was turned on at first-run setup: the page now shows and keeps the settings in force.
+- Only a signed-in user can create another account. While sign-in was off, anyone who could reach the web interface could create one that kept working once sign-in was turned on.
 
 ### Fixed
 
@@ -58,7 +62,17 @@ What changed in each Jellynouncer release.
 - Background tasks stop at shutdown, and deletions still waiting for a matching addition are logged.
 - Requests to Jellyfin, OMDb and TMDb no longer stall webhooks and the web interface while they wait.
 - Webhooks other than Item Added and Item Deleted, such as playback events, are ignored. Each one used to cost a Jellyfin request and a database write, and could announce an item as new.
-- Setting `PORT` with the bundled `docker-compose.yml` no longer leaves the webhook service unreachable.
+- Setting `PORT` with the bundled `docker-compose.yml` no longer leaves the webhook service unreachable, and the webhook service listens on `server.port` or `PORT`, where the web interface and the health check look for it.
+- The container's health check passes with HTTPS on and in the `webhook` and `web` run modes.
+- The header's webhook status says "unhealthy" while Jellyfin is down and "starting" while the service starts, instead of "offline".
+- `/health` counts the enabled Discord webhooks; it always reported none.
+- The notification history lists every notification of its window; it stopped at 1,000.
+- `GET /api/logs/recent` returns the web interface's log up to its `limit`.
+- TVDB logs in with the subscriber PIN, so a user-supported key works, and uses `tvdb_cache_ttl_hours`, `request_timeout_seconds` and `retry_attempts`.
+- Cached ratings expire after `cache_duration_hours`.
+- Jellyfin lists Jellynouncer under the configured client and device names.
+- The database is compacted every `database.vacuum_interval_hours`; it was weekly whatever the setting.
+- `TVDB_CACHE_TTL_HOURS` no longer stops the service at startup, `OMDB_API_KEY` and `TMDB_API_KEY` work on a configuration without a `metadata_services` section, and a TMDb key saved in the web interface is no longer replaced by the running one.
 - `LICENSE` holds the MIT license text.
 
 ### Removed

@@ -83,12 +83,12 @@ const Config = () => {
     notifications: {
       watch_changes: {
         resolution: true,
-        codec: true,
+        video_codec: true,
         audio_codec: true,
         audio_channels: true,
         hdr_status: true,
-        file_size: true,
-        subtitles: true,
+        file_size: false,
+        subtitles: false,
       },
       colors: {
         new_item: 65280,

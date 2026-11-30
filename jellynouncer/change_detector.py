@@ -28,6 +28,10 @@ from .media_models import MediaItem
 from .database_models import DatabaseItem
 from .utils import get_logger
 
+# The fields whose change for the worse keeps a replacement from being announced as an upgrade: resolution, audio
+# channels, and the video range (HDR against SDR)
+HEADLINE_FIELDS = ("video_height", "audio_channels", "video_range")
+
 
 class ChangeDetector:
     """
@@ -183,7 +187,7 @@ class ChangeDetector:
                     'audio_channels': True, # Surround sound upgrades
                     'hdr_status': True,     # HDR upgrades for compatible displays
                     'file_size': False,     # Don't notify for size-only changes
-                    'subtitles': True       # Notify for subtitle changes
+                    'subtitles': False      # Subtitle downloads are not upgrades (the default)
                 }
             )
 
@@ -222,6 +226,7 @@ class ChangeDetector:
         - `old_value`: Previous value (720, "h264", etc.)
         - `new_value`: Current value (1080, "hevc", etc.)
         - `description`: Human-readable description of the change
+        - `direction`: "upgrade", "change" (neither better nor worse, such as a codec) or "downgrade"
 
         **Error Handling:**
         This method is designed to never crash the webhook processing pipeline.
@@ -233,22 +238,13 @@ class ChangeDetector:
             new_item (MediaItem): Current version of the media item
 
         Returns:
-            List[Dict[str, Any]]: List of detected changes with metadata
+            List[Dict[str, Any]]: The changes to announce as an upgrade: none when the resolution, the audio
+            channels or the video range got worse, and otherwise every watched change except those for the worse
 
         Example:
             ```python
-            changes = detector.detect_changes(old_version, new_version)
-
-            for change in changes:
-                change_type = change['type']
-                description = change['description']
-
-                if change_type == 'resolution':
-                    logger.info(f"Quality upgrade: {description}")
-                elif change_type == 'video_codec':
-                    logger.info(f"Codec improvement: {description}")
-                elif change_type == 'audio_codec':
-                    logger.info(f"Audio upgrade: {description}")
+            for change in detector.detect_changes(old_version, new_version):
+                logger.info(f"{change['direction']}: {change['description']}")
             ```
 
         Note:
@@ -338,7 +334,7 @@ class ChangeDetector:
                     })
 
             # Subtitle changes (track count and language changes)
-            if self.watch_changes.get('subtitles', True):
+            if self.watch_changes.get('subtitles', False):
                 # Check subtitle count changes
                 old_sub_count = getattr(old_item, 'subtitle_count', 0) or 0
                 new_sub_count = getattr(new_item, 'subtitle_count', 0) or 0
@@ -382,6 +378,20 @@ class ChangeDetector:
             # Note: Provider ID changes are NOT tracked since they're not stored in the database
             # Provider IDs are fetched fresh from webhooks/API when needed for notifications
 
+            for change in changes:
+                change['direction'] = self._direction(change)
+
+            # A replacement with a lower resolution, fewer audio channels or SDR in place of HDR is not an upgrade,
+            # so it is not announced as one; an announced change list leaves out any other change for the worse
+            lowered = [change for change in changes
+                       if change['direction'] == 'downgrade' and change['field'] in HEADLINE_FIELDS]
+            if lowered:
+                self.logger.info(f"Quality lowered for item {new_item.item_id} "
+                                 f"({'; '.join(change['description'] for change in lowered)}); not announced")
+                changes = []
+            else:
+                changes = [change for change in changes if change['direction'] != 'downgrade']
+
             # Log detection results for debugging and monitoring
             if changes:
                 change_types = [change['type'] for change in changes]
@@ -398,7 +408,25 @@ class ChangeDetector:
 
         return changes
 
-    async def is_rename(self, new_item: Union[MediaItem, DatabaseItem], 
+    @staticmethod
+    def _direction(change: Dict[str, Any]) -> str:
+        """Whether a change raises quality ("upgrade"), lowers it ("downgrade") or neither ("change"). Resolution,
+        audio channels, subtitle tracks and HDR against SDR are ordered; codecs, file size and one HDR format
+        against another are not."""
+        old, new = change['old_value'], change['new_value']
+        if change['field'] in ('video_height', 'audio_channels', 'subtitle_count'):
+            return "upgrade" if new > old else "downgrade"
+        if change['field'] == 'video_range' and "SDR" in (old, new):
+            return "upgrade" if old == "SDR" else "downgrade"
+        if change['field'] == 'subtitle_languages':
+            added, removed = set(new) - set(old), set(old) - set(new)
+            if added and not removed:
+                return "upgrade"
+            if removed and not added:
+                return "downgrade"
+        return "change"
+
+    async def is_rename(self, new_item: Union[MediaItem, DatabaseItem],
                         existing_items: List[DatabaseItem]) -> tuple[bool, Optional[DatabaseItem]]:
         """
         Detect if a new item is actually a rename/move of an existing item.

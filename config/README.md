@@ -429,7 +429,7 @@ Control what changes trigger notifications and their appearance.
       "audio_channels": true,
       "hdr_status": true,
       "file_size": false,
-      "subtitles": true
+      "subtitles": false
     },
     "colors": {
       "new_item": 65280,
@@ -454,7 +454,7 @@ Control what changes trigger notifications and their appearance.
 | `audio_channels` | boolean | ❌ | `true` | Detect channel changes (2.0→5.1→7.1) |
 | `hdr_status` | boolean | ❌ | `true` | Detect HDR changes (SDR→HDR10→DV) |
 | `file_size` | boolean | ❌ | `false` | Detect size changes (>10% difference) |
-| `subtitles` | boolean | ❌ | `true` | Detect subtitle track changes |
+| `subtitles` | boolean | ❌ | `false` | Detect added subtitle tracks (off by default: subtitle downloads would announce items as upgraded) |
 
 #### Filtering
 

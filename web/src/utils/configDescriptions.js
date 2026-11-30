@@ -56,7 +56,7 @@ export const configDescriptions = {
       audio_channels: "Notify when audio channels increase (Stereo → 5.1 → 7.1).",
       hdr_status: "Notify when HDR is added (SDR → HDR10 → Dolby Vision).",
       file_size: "Notify when file size changes significantly (>10% difference).",
-      subtitles: "Notify when subtitle tracks are added or changed (language/format)."
+      subtitles: "Notify when subtitle tracks are added (off by default: subtitle downloads would announce items as upgraded)."
     },
     colors: {
       new_item: "Discord embed color for new content (decimal format).",

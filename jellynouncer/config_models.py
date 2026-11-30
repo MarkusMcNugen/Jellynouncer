@@ -639,7 +639,7 @@ class NotificationsConfig(BaseModel):
                 "audio_channels": True,  # Monitor audio channel changes
                 "hdr_status": True,     # Monitor HDR changes
                 "file_size": False,     # Ignore file size changes
-                "subtitles": True       # Monitor subtitle changes
+                "subtitles": False      # Ignore subtitle changes (the default)
             },
             colors={
                 "new_item": 0x00FF00,           # Green for new items
@@ -1584,7 +1584,7 @@ class ConfigurationValidator:
             'audio_channels': True,
             'hdr_status': True,
             'file_size': False,
-            'subtitles': True
+            'subtitles': False  # Off: a subtitle download would otherwise announce the item as upgraded
         }
         
         # Handle legacy 'codec' field - rename to 'video_codec'

@@ -137,7 +137,7 @@ except ImportError as e:
 
 print("[WEB_API MODULE] Importing ssl_manager...", flush=True)
 try:
-    from jellynouncer.ssl_manager import SSLManager, setup_ssl_routes
+    from jellynouncer.ssl_manager import SSLManager
     print("[WEB_API MODULE] ssl_manager imported successfully", flush=True)
 except Exception as e:
     print(f"[WEB_API MODULE] ERROR importing ssl_manager: {e}", flush=True)
@@ -1321,15 +1321,6 @@ async def lifespan(app_instance: FastAPI):
     except Exception as e:
         logger.error(f"Failed to initialize web service: {str(e)}", exc_info=True)
         raise
-    
-    # Setup SSL routes
-    try:
-        logger.debug("Setting up SSL routes...")
-        await setup_ssl_routes(app_instance, web_service.ssl_manager)
-        logger.debug("SSL routes configured")
-    except Exception as e:
-        logger.error(f"Failed to setup SSL routes: {str(e)}", exc_info=True)
-        # Non-critical, continue
     
     # Check SSL configuration
     try:
@@ -2620,67 +2611,6 @@ async def health_check():
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "Jellynouncer Web Interface"
     }
-
-
-@app.get("/api/debug/static-files")
-async def debug_static_files():
-    """Debug endpoint to check static file configuration"""
-    logger.info("Static files debug endpoint called")
-    
-    # Check which path we're using
-    if os.path.exists('/.dockerenv'):
-        web_dist_path = "/app/web/dist"
-        environment = "Docker"
-    else:
-        web_dist_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "dist")
-        environment = "Local"
-    
-    result = {
-        "environment": environment,
-        "web_dist_path": web_dist_path,
-        "absolute_path": os.path.abspath(web_dist_path),
-        "exists": os.path.exists(web_dist_path),
-        "contents": {},
-        "routes": [],
-        "specific_assets": {},
-        "current_working_dir": os.getcwd()
-    }
-    
-    # Check if directory exists and list contents
-    if os.path.exists(web_dist_path):
-        try:
-            result["contents"]["root"] = os.listdir(web_dist_path)
-            
-            # Check assets directory
-            assets_path = os.path.join(web_dist_path, "assets")
-            if os.path.exists(assets_path):
-                asset_files = os.listdir(assets_path)
-                result["contents"]["assets"] = {
-                    "count": len(asset_files),
-                    "files": asset_files[:20]  # First 20 files
-                }
-
-            else:
-                result["contents"]["assets"] = "Directory not found"
-                
-        except Exception as e:
-            result["error"] = str(e)
-            logger.error(f"Error in debug endpoint: {e}", exc_info=True)
-    
-    # List app routes (limit to first 20 to avoid huge response)
-    for route in list(app.routes)[:20]:
-        route_info = {
-            "path": getattr(route, 'path', str(route)),
-            "type": route.__class__.__name__
-        }
-        if hasattr(route, 'methods'):
-            route_info["methods"] = list(route.methods)
-        result["routes"].append(route_info)
-    
-    result["total_routes"] = len(app.routes)
-    
-    logger.info(f"Debug static files check complete - found: {result['exists']}")
-    return result
 
 
 # ==================== SSL Certificate Management ====================

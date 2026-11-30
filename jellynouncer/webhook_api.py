@@ -87,7 +87,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 import uvicorn
-from pydantic import ValidationError
 
 # Import our custom modules
 from jellynouncer.web_database import WebDatabaseManager
@@ -373,8 +372,8 @@ async def receive_webhook(request: Request):
         # Parse the webhook payload
         try:
             json_data = json.loads(raw_body)
-            payload = WebhookPayload(**json_data)
-        except (json.JSONDecodeError, ValidationError) as parse_error:
+            payload = WebhookPayload.model_validate(json_data)
+        except ValueError as parse_error:  # JSONDecodeError, UnicodeDecodeError and ValidationError alike
             webhook_service.logger.error(f"Failed to parse webhook payload: {parse_error}")
             raise HTTPException(
                 status_code=400,
@@ -477,6 +476,9 @@ async def receive_webhook(request: Request):
         
         return result
 
+    except HTTPException:
+        # A refusal this endpoint made itself, such as a 400 for a payload it cannot read
+        raise
     except Exception as webhook_error:
         # Log the error but don't expose internal details to the client
         webhook_service.logger.error(f"Webhook processing failed: {webhook_error}", exc_info=True)

@@ -499,7 +499,7 @@ class WebhookService:
             # Handle ItemAdded notifications with rename/upgrade filtering
             if payload.NotificationType == "ItemAdded":
                 # Check if this might be a rename or upgrade
-                deletion_info = await self._check_pending_deletion(payload.Name, payload.ItemType)
+                deletion_info = await self._check_pending_deletion(payload)
                 if deletion_info:
                     # This might be an upgrade or rename
                     return await self._handle_potential_upgrade(payload, deletion_info)
@@ -1832,7 +1832,7 @@ class WebhookService:
         # Check if deletion filtering is enabled
         if self.config.notifications.filter_deletes:
             # Store deletion info with timestamp
-            deletion_key = f"{payload.Name}_{payload.ItemType}"
+            deletion_key = self._deletion_key(payload)
             self.pending_deletions[deletion_key] = {
                 'payload': payload,
                 'timestamp': time.time(),
@@ -1865,19 +1865,16 @@ class WebhookService:
             # Send deletion notification immediately if filtering is disabled
             return await self._send_deletion_notification(payload)
     
-    async def _check_pending_deletion(self, item_name: str, item_type: str) -> Optional[Dict]:
-        """
-        Check if there's a pending deletion for this item.
-        
-        Args:
-            item_name: Name of the item being added
-            item_type: Type of the item
-            
-        Returns:
-            Deletion info if found, None otherwise
-        """
-        deletion_key = f"{item_name}_{item_type}"
-        return self.pending_deletions.get(deletion_key)
+    @staticmethod
+    def _deletion_key(payload: WebhookPayload) -> str:
+        """Pairs a deletion with the add that replaces it: the same kind of item with the same name, in the same
+        series, season and episode slot. A replaced file gets a new item id, so the id cannot pair them."""
+        return "|".join(str(part) for part in (payload.ItemType, payload.SeriesName, payload.SeasonNumber,
+                                               payload.EpisodeNumber, payload.Name))
+
+    async def _check_pending_deletion(self, payload: WebhookPayload) -> Optional[Dict]:
+        """The pending deletion an added item replaces, or None."""
+        return self.pending_deletions.get(self._deletion_key(payload))
     
     async def _handle_potential_upgrade(self, add_payload: WebhookPayload, deletion_info: Dict) -> Dict[str, Any]:
         """
@@ -1891,53 +1888,25 @@ class WebhookService:
             Processing result dictionary
         """
         start_time = time.time()
-        deletion_key = f"{add_payload.Name}_{add_payload.ItemType}"
-        
-        # Remove from pending deletions
-        del self.pending_deletions[deletion_key]
-        
-        # Get item details to check if it's a rename or upgrade
+        self.pending_deletions.pop(self._deletion_key(add_payload), None)
+
+        # The replaced item's stored row, under the id Jellyfin gave the deleted file
+        old_item = await self.db.get_item(deletion_info['item_id'])
         item_data = await self.jellyfin.get_item(add_payload.ItemId)
         if not item_data:
             # Can't determine, treat as normal add
             return await self._process_item_added(add_payload)
-        
-        # Convert to MediaItem for comparison
         new_item = await self.jellyfin.convert_to_media_item(item_data)
-        
-        # Check if this is just a rename (same content hash = same file, just moved/renamed)
-        # NOTE: ItemId changes when files are renamed in Jellyfin, so we can't compare by ID
-        is_rename = False
-        if self.config.notifications.filter_renames:
-            # Get the OLD item from database using the deletion's item_id
-            old_item = await self.db.get_item(deletion_info['item_id'])
-            if old_item:
-                # Compare content hashes - if they match, it's the same file content
-                # Since we exclude file_path from hash, only actual quality changes will differ
-                if old_item.content_hash == new_item.content_hash:
-                    is_rename = True
-                    self.logger.info(f"Detected rename/move for {add_payload.Name} (matching content hash) - filtering notification")
-                    self.logger.debug(f"  Old ItemId: {deletion_info['item_id']}")
-                    self.logger.debug(f"  New ItemId: {add_payload.ItemId}")
-                    self.logger.debug(f"  Old Path: {deletion_info.get('file_path', 'unknown')}")
-                    self.logger.debug(f"  New Path: {new_item.file_path}")
-                else:
-                    # Different hash means actual content changes (quality upgrade)
-                    changes = self.change_detector.detect_changes(old_item, new_item)
-                    self.logger.debug(f"Content changed for {add_payload.Name}: {len(changes)} changes detected")
-        
-        if is_rename:
-            # Just update the database, don't send notification
-            # Convert MediaItem to DatabaseItem before saving
-            db_item = DatabaseItem.from_media_item(new_item)
-            await self.db.save_item(db_item)
-            
-            # Record that we filtered a rename
+
+        # The same content hash means the same file, moved or renamed
+        if self.config.notifications.filter_renames and old_item and old_item.content_hash == new_item.content_hash:
+            self.logger.info(f"Detected rename/move for {add_payload.Name} (matching content hash) - filtering notification")
+            self.logger.debug(f"  Old ItemId: {deletion_info['item_id']}, new ItemId: {add_payload.ItemId}")
+            await self.db.save_item(DatabaseItem.from_media_item(new_item))
             if self.web_db:
                 await self.web_db.record_webhook_event("rename_filtered", add_payload.ItemType)
                 await self.web_db.record_webhook_event("webhook_processed", add_payload.ItemType)
-            
-            return {
+            result = {
                 "status": "filtered",
                 "action": "rename_filtered",
                 "item_id": add_payload.ItemId,
@@ -1946,15 +1915,22 @@ class WebhookService:
                 "processing_time": round(time.time() - start_time, 3)
             }
         else:
-            # This is an upgrade - process normally but skip the deletion notification
+            # A replaced file: compared with the item it replaces, so a better file is announced as an upgrade
             self.logger.info(f"Detected upgrade for {add_payload.Name} - processing as upgrade")
-            return await self._process_item_added(add_payload)
+            result = await self._process_item_added(add_payload, previous=old_item)
+
+        # The replaced item no longer exists in Jellyfin
+        if old_item and deletion_info['item_id'] != add_payload.ItemId:
+            await self.db.delete_item(deletion_info['item_id'])
+        return result
     
-    async def _process_item_added(self, payload: WebhookPayload) -> Dict[str, Any]:
+    async def _process_item_added(self, payload: WebhookPayload,
+                                  previous: Optional[DatabaseItem] = None) -> Dict[str, Any]:
         """
-        Process a normal ItemAdded notification.
-        
-        This is a helper method that contains the original ItemAdded logic.
+        Processes an ItemAdded webhook: a stored item with notable changes is announced as upgraded, one without
+        is stored quietly, and an item not stored yet is announced as new. previous, when given, is the stored item
+        the added one replaces under a new id.
+
         
         Args:
             payload: The webhook payload
@@ -1962,8 +1938,6 @@ class WebhookService:
         Returns:
             Processing result dictionary
         """
-        # This will contain the rest of the original process_webhook logic
-        # Moving it here for clarity
         start_time = time.time()
         
         # Get detailed item information from Jellyfin
@@ -1979,8 +1953,6 @@ class WebhookService:
                 "message": "Could not fetch item data from Jellyfin"
             }
         
-        # Continue with the rest of the original logic...
-        # (This would be moved from the main process_webhook method)
         media_item = await self.jellyfin.convert_to_media_item(item_data)
         media_item.server_id = payload.ServerId
         media_item.server_name = payload.ServerName
@@ -2001,8 +1973,8 @@ class WebhookService:
         if hasattr(payload, 'Provider_tvdbslug') and payload.Provider_tvdbslug:
             media_item.tvdb_slug = payload.Provider_tvdbslug
             self.logger.debug(f"Using TVDB slug from webhook: {payload.Provider_tvdbslug}")
-        
-        existing_item = await self.db.get_item(media_item.item_id)
+
+        existing_item = previous or await self.db.get_item(media_item.item_id)
         
         if existing_item:
             changes = self.change_detector.detect_changes(existing_item, media_item)

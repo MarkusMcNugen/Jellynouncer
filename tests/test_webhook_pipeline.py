@@ -38,7 +38,7 @@ async def test_item_deleted_is_queued_for_upgrade_detection(service):
     result = await service.process_webhook(payload("c1", "Contact", "ItemDeleted"))
 
     assert result["action"] == "deletion_queued", result
-    assert "Contact_Movie" in service.pending_deletions
+    assert [info["item_id"] for info in service.pending_deletions.values()] == ["c1"]
     assert service.discord.sent == []
 
 
@@ -60,7 +60,28 @@ async def test_delete_then_add_with_different_content_is_processed(service):
 
     assert deleted["action"] == "deletion_queued", deleted
     assert result["status"] == "success", result
-    assert "Enemy_Movie" not in service.pending_deletions
+    assert service.pending_deletions == {}
+
+
+async def test_deletions_of_same_named_episodes_in_two_series_are_both_kept(service):
+    for item_id, series in (("p1", "Severance"), ("p2", "Silo")):
+        await service.process_webhook(WebhookPayload(ItemId=item_id, Name="Pilot", ItemType="Episode",
+                                                     SeriesName=series, SeasonNumber=1, EpisodeNumber=1,
+                                                     NotificationType="ItemDeleted"))
+
+    assert sorted(info["item_id"] for info in service.pending_deletions.values()) == ["p1", "p2"]
+
+
+async def test_a_replaced_file_with_a_better_picture_is_announced_as_an_upgrade(service):
+    await store(service, "r1", "Ronin", 1080)
+    await service.process_webhook(payload("r1", "Ronin", "ItemDeleted"))
+    service.jellyfin.add(MediaItem(item_id="r2", name="Ronin", item_type="Movie", video_height=2160))
+
+    result = await service.process_webhook(payload("r2", "Ronin", "ItemAdded"))
+
+    assert result["action"] == "upgraded_item", result
+    assert [sent[0] for sent in service.discord.sent] == ["upgraded_item"]
+    assert (await service.db.get_item("r1"), (await service.db.get_item("r2")).video_height) == (None, 2160)
 
 
 def stats_row(service):

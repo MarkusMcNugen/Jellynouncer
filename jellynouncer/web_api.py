@@ -1765,10 +1765,11 @@ async def get_notifications_history(
 @app.get("/api/overview", response_model=OverviewStats)
 async def get_overview(current_user: Optional[Dict] = Depends(check_auth_required)):
     """Get overview statistics"""
-    logger.info(f"[ENDPOINT] /api/overview called - user: {current_user.get('username') if current_user else 'anonymous'}")
+    # The web interface polls this endpoint, so each call is logged at DEBUG only
+    logger.debug(f"[ENDPOINT] /api/overview called - user: {current_user.get('username') if current_user else 'anonymous'}")
     try:
         result = await web_service.get_overview_stats()
-        logger.info(f"[ENDPOINT] /api/overview returning stats successfully")
+        logger.debug("[ENDPOINT] /api/overview returning stats successfully")
         return result
     except Exception as e:
         logger.error(f"[ENDPOINT] /api/overview failed: {type(e).__name__}: {e}", exc_info=True)

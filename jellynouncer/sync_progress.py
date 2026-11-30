@@ -618,8 +618,10 @@ class SyncProgressDisplay:
             force_log: If True, always write to log file even in console_only mode
         """
         if self.console_only and not force_log:
-            # Write directly to console, bypassing file logger
-            print(message, flush=True)
+            # Progress is drawn for someone watching a terminal. Without one (a container, whose standard output is
+            # its log) it is left out: every batch's bars would otherwise fill the log.
+            if sys.stdout.isatty():
+                print(message, flush=True)
         else:
             # Use logger which writes to both console and file
             if self.logger:

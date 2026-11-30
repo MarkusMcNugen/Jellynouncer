@@ -228,8 +228,9 @@ class ServiceLauncher:
             log_dir = os.environ.get("LOG_DIR", "/app/logs")
             if not os.path.exists('/.dockerenv'):
                 log_dir = "logs"
-            setup_logging(log_level, log_dir)
-            
+            # The webhook service owns jellynouncer.log and rotates it; the launcher appends to it
+            setup_logging(log_level, log_dir, file_owner=False)
+
             # Now initialize the logger after setup_logging
             self.logger = get_logger("launcher")
             

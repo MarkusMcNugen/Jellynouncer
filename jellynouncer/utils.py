@@ -167,6 +167,26 @@ gradient_message_tracker = {
 }
 
 
+def log_timestamp(created: float) -> str:
+    """A log record's time. With TZ set, as Docker containers set it, local time with the zone's abbreviation at
+    that moment (EST in winter, EDT in summer); otherwise UTC."""
+    if os.environ.get('TZ'):
+        return datetime.fromtimestamp(created).astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')
+    return datetime.fromtimestamp(created, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+
+
+def with_traceback(formatter: logging.Formatter, record: logging.LogRecord, text: str) -> str:
+    """A formatted log line followed by the record's traceback and stack, as logging.Formatter.format adds them,
+    so logger.error(..., exc_info=True) keeps its traceback."""
+    if record.exc_info and not record.exc_text:
+        record.exc_text = formatter.formatException(record.exc_info)
+    if record.exc_text:
+        text = f"{text}\n{record.exc_text}"
+    if record.stack_info:
+        text = f"{text}\n{formatter.formatStack(record.stack_info)}"
+    return text
+
+
 def configured_color_flags() -> Tuple[bool, bool]:
     """
     force_color_output and disable_color_output from the configuration file's server section, read without
@@ -188,7 +208,7 @@ def configured_color_flags() -> Tuple[bool, bool]:
     return False, False
 
 
-def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> logging.Logger:
+def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs", file_owner: bool = True) -> logging.Logger:
     """
     Set up logging with rotation and custom formatting.
 
@@ -422,27 +442,7 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> loggin
                 Output: "[2025-01-15 10:30:45 UTC][system][INFO][jellynouncer.db] Database connected"
                 (with green coloring for INFO level when colors are enabled)
             """
-            # Get timestamp - use TZ environment variable if set (for Docker), otherwise UTC
-            # This allows Docker containers to display logs in their configured timezone
-            tz_env = os.environ.get('TZ')
-            if tz_env:
-                # Try to use the system's local timezone as configured by TZ env var
-                # The timestamp will be in local time
-                timestamp = datetime.fromtimestamp(record.created).strftime('%Y-%m-%d %H:%M:%S')
-                # Add timezone abbreviation if we can determine it
-                try:
-                    import time
-                    tz_name = time.tzname[time.daylight]
-                    timestamp = f"{timestamp} {tz_name}"
-                except:
-                    # If we can't get timezone name, just show the time without zone
-                    pass
-            else:
-                # Default to UTC for consistency when TZ is not set
-                timestamp = datetime.fromtimestamp(
-                    record.created,
-                    tz=timezone.utc
-                ).strftime('%Y-%m-%d %H:%M:%S UTC')
+            timestamp = log_timestamp(record.created)
 
             # User context available via getattr(record, 'user', 'system') if needed
             # This allows tracking which user or process generated the log message
@@ -535,7 +535,7 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> loggin
                 # Format the log line to exclude the user bracket.
                 formatted = f"[{timestamp}][{record.levelname}][{record.name}] {message_text}"
             
-            return formatted
+            return with_traceback(self, record, formatted)
 
     # Create the main application logger with the specified name
     logger = logging.getLogger("jellynouncer")
@@ -567,13 +567,19 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> loggin
     log_file_path = log_path / "jellynouncer.log"
     file_handler = None  # Initialize to None to avoid reference before assignment
     try:
-        file_handler = logging.handlers.RotatingFileHandler(
-            filename=log_file_path,
-            maxBytes=10 * 1024 * 1024,  # 10MB per file (reasonable size for analysis)
-            backupCount=5,  # Keep 5 backup files (jellynouncer.log.1, .2, etc.)
-            encoding='utf-8',  # Ensure proper encoding for international characters
-            mode='a'  # Append mode - preserves logs across service restarts
-        )
+        # One process owns the file and rotates it; another process sharing it (the launcher, file_owner=False)
+        # appends through a handler that reopens the file once the owner has rotated it, since two rotating
+        # handlers on one file rename it under each other
+        if file_owner:
+            file_handler = logging.handlers.RotatingFileHandler(
+                filename=log_file_path,
+                maxBytes=10 * 1024 * 1024,  # 10MB per file (reasonable size for analysis)
+                backupCount=5,  # Keep 5 backup files (jellynouncer.log.1, .2, etc.)
+                encoding='utf-8',  # Ensure proper encoding for international characters
+                mode='a'  # Append mode - preserves logs across service restarts
+            )
+        else:
+            file_handler = logging.handlers.WatchedFileHandler(filename=log_file_path, encoding='utf-8', mode='a')
         file_handler.setLevel(numeric_level)  # Use specified log level for files
         # Use plain formatter for file output (no color codes)
         file_handler.setFormatter(BracketFormatter(use_color_output=False))
@@ -817,23 +823,10 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
         class SimpleWebFormatter(logging.Formatter):
             """Simple formatter for web log files."""
             def format(self, record):
-                # Get timestamp - use TZ environment variable if set (for Docker), otherwise UTC
-                tz_env = os.environ.get('TZ')
-                if tz_env:
-                    timestamp = datetime.fromtimestamp(record.created).strftime('%Y-%m-%d %H:%M:%S')
-                    try:
-                        import time
-                        tz_name = time.tzname[time.daylight]
-                        timestamp = f"{timestamp} {tz_name}"
-                    except:
-                        pass
-                else:
-                    timestamp = datetime.fromtimestamp(
-                        record.created,
-                        tz=timezone.utc
-                    ).strftime('%Y-%m-%d %H:%M:%S UTC')
+                timestamp = log_timestamp(record.created)
                 
-                return f"[{timestamp}][{record.levelname}][{record.name}] {record.getMessage()}"
+                return with_traceback(self, record,
+                                      f"[{timestamp}][{record.levelname}][{record.name}] {record.getMessage()}")
         
         formatter = SimpleWebFormatter()
         web_file_handler.setFormatter(formatter)
@@ -908,21 +901,7 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
                 LEVEL_COLORS = {}
             
             def format(self, record):
-                # Get timestamp
-                tz_env = os.environ.get('TZ')
-                if tz_env:
-                    timestamp = datetime.fromtimestamp(record.created).strftime('%Y-%m-%d %H:%M:%S')
-                    try:
-                        import time
-                        tz_name = time.tzname[time.daylight]
-                        timestamp = f"{timestamp} {tz_name}"
-                    except:
-                        pass
-                else:
-                    timestamp = datetime.fromtimestamp(
-                        record.created,
-                        tz=timezone.utc
-                    ).strftime('%Y-%m-%d %H:%M:%S UTC')
+                timestamp = log_timestamp(record.created)
                 
                 message_text = record.getMessage()
                 
@@ -938,7 +917,7 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
                 else:
                     formatted = f"[{timestamp}][{record.levelname}][{record.name}] {message_text}"
                 
-                return formatted
+                return with_traceback(self, record, formatted)
         
         formatter = WebBracketFormatter()
         console_handler.setFormatter(formatter)

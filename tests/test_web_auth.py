@@ -48,6 +48,36 @@ async def test_authentication_on_with_a_user_returns_the_user(monkeypatch):
     assert await web_api.check_auth_required(user={"username": "admin"}) == {"username": "admin"}
 
 
+async def users_table(path, ids):
+    import aiosqlite
+    async with aiosqlite.connect(path) as db:
+        await db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
+        for user_id in ids:
+            await db.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, f"user{user_id}"))
+        await db.commit()
+
+
+async def test_webhook_key_setup_access_ends_once_any_user_exists(monkeypatch, tmp_path):
+    database = tmp_path / "web.db"
+    await users_table(database, [2])
+    monkeypatch.setattr(web_api, "WEB_DB_PATH", str(database))
+    monkeypatch.setattr(web_api, "web_service", service_with_settings({"auth_enabled": True}))
+
+    with pytest.raises(web_api.HTTPException) as error:
+        await web_api.check_webhook_key_auth(user=None)
+
+    assert error.value.status_code == 401
+
+
+async def test_webhook_key_setup_access_is_open_only_without_users(monkeypatch, tmp_path):
+    database = tmp_path / "web.db"
+    await users_table(database, [])
+    monkeypatch.setattr(web_api, "WEB_DB_PATH", str(database))
+    monkeypatch.setattr(web_api, "web_service", service_with_settings({"auth_enabled": True}))
+
+    assert await web_api.check_webhook_key_auth(user=None) is None
+
+
 async def test_authentication_off_allows_anonymous_access(monkeypatch):
     monkeypatch.setattr(web_api, "web_service", service_with_settings({"auth_enabled": False}))
 

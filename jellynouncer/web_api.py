@@ -529,8 +529,7 @@ async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_cu
     try:
         # Check if web_service is initialized
         if not web_service or not web_service.web_db:
-            logger.error("[WEBHOOK_KEY_AUTH] web_service or web_db is None!")
-            return None
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Web interface is not ready")
         
         # Get security settings
         settings = await web_service.web_db.get_security_settings()
@@ -545,12 +544,12 @@ async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_cu
         has_admin = False
         try:
             async with aiosqlite.connect(WEB_DB_PATH) as db:
-                cursor = await db.execute("SELECT COUNT(*) FROM users WHERE id = 1")
+                cursor = await db.execute("SELECT COUNT(*) FROM users")
                 count = await cursor.fetchone()
-                has_admin = count and count[0] > 0
+                has_admin = bool(count and count[0] > 0)
         except Exception as e:
-            logger.error(f"[WEBHOOK_KEY_AUTH] Error checking for admin user: {e}")
-            has_admin = False
+            logger.error(f"Could not count users: {e}")
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Security settings unavailable")
         
         # If no admin exists, allow access for initial setup
         if not has_admin:
@@ -572,13 +571,7 @@ async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_cu
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[WEBHOOK_KEY_AUTH] Unexpected error: {type(e).__name__}: {e}", exc_info=True)
-        # On error, deny access for security (fail closed, not open)
-        # Only exception: if no database exists at all, allow initial setup
-        import os
-        if not os.path.exists(WEB_DB_PATH):
-            logger.warning("[WEBHOOK_KEY_AUTH] No database exists, allowing initial setup access")
-            return None
+        logger.error(f"Could not check webhook key access: {type(e).__name__}: {e}", exc_info=True)
         
         # Database exists but error occurred - deny access for security
         raise HTTPException(

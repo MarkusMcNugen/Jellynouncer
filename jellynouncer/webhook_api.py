@@ -83,7 +83,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 # Third-party imports for async web framework and HTTP operations
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 import uvicorn
@@ -267,6 +267,20 @@ app = FastAPI(
 webhook_auth_db = WebDatabaseManager()
 
 
+async def api_key_name(request: Request) -> Optional[str]:
+    """The name of the stored, active webhook API key an "Authorization: ApiKey <key>" header carries, or None."""
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.startswith("ApiKey "):
+        return None
+    client_ip = request.client.host if request.client else None
+    key_info = await webhook_auth_db.validate_webhook_api_key(auth_header[7:].strip(), client_ip)
+    return key_info["name"] if key_info else None
+
+
+def api_key_refusal(detail: str) -> HTTPException:
+    return HTTPException(status_code=401, detail=detail, headers={"WWW-Authenticate": "ApiKey"})
+
+
 async def authenticate_webhook(request: Request) -> Optional[str]:
     """
     Checks a webhook request against the web interface's security settings.
@@ -278,18 +292,20 @@ async def authenticate_webhook(request: Request) -> Optional[str]:
     settings = await webhook_auth_db.get_security_settings()
     if not settings.get("require_webhook_auth", False):
         return None
-    auth_header = request.headers.get("authorization", "")
-    if auth_header.startswith("ApiKey "):
-        client_ip = request.client.host if request.client else None
-        key_info = await webhook_auth_db.validate_webhook_api_key(auth_header[7:].strip(), client_ip)
-        if key_info:
-            return key_info["name"]
-    raise HTTPException(
-        status_code=401,
-        detail="Webhook authentication is on: send 'Authorization: ApiKey <key>' with a webhook API key "
-               "created in the web interface",
-        headers={"WWW-Authenticate": "ApiKey"},
-    )
+    key_name = await api_key_name(request)
+    if key_name:
+        return key_name
+    raise api_key_refusal("Webhook authentication is on: send 'Authorization: ApiKey <key>' with a webhook API key "
+                          "created in the web interface")
+
+
+async def require_api_key(request: Request) -> str:
+    """Dependency of the administrative routes (/sync, /stats, /validate-templates), which need a webhook API key
+    whether or not webhook authentication is on. Returns the key's name; anything else raises a 401."""
+    key_name = await api_key_name(request)
+    if key_name:
+        return key_name
+    raise api_key_refusal("Send 'Authorization: ApiKey <key>' with a webhook API key created in the web interface")
 
 
 @app.post("/webhook")
@@ -561,7 +577,7 @@ async def health_check():
         )
 
 
-@app.get("/validate-templates")
+@app.get("/validate-templates", dependencies=[Depends(require_api_key)])
 async def validate_templates():
     """
     Validate all Discord notification templates for JSON syntax errors.
@@ -574,7 +590,7 @@ async def validate_templates():
     
     Example:
         ```bash
-        curl http://jellynouncer:1984/validate-templates
+        curl -H "Authorization: ApiKey <key>" http://jellynouncer:1984/validate-templates
         ```
     """
     if webhook_service is None:
@@ -614,7 +630,7 @@ async def validate_templates():
             detail=f"Template validation failed: {str(template_error)}"
         )
 
-@app.get("/stats")
+@app.get("/stats", dependencies=[Depends(require_api_key)])
 async def service_statistics():
     """
     Detailed service statistics endpoint for monitoring and diagnostics.
@@ -628,7 +644,7 @@ async def service_statistics():
 
     Example:
         ```bash
-        curl http://jellynouncer:1984/stats
+        curl -H "Authorization: ApiKey <key>" http://jellynouncer:1984/stats
         ```
 
     Note:
@@ -662,7 +678,7 @@ async def service_statistics():
         )
 
 
-@app.post("/sync")
+@app.post("/sync", dependencies=[Depends(require_api_key)])
 async def trigger_manual_sync():
     """
     Trigger a manual library synchronization with Jellyfin.
@@ -683,7 +699,7 @@ async def trigger_manual_sync():
 
     Example:
         ```bash
-        curl -X POST http://jellynouncer:1984/sync
+        curl -X POST -H "Authorization: ApiKey <key>" http://jellynouncer:1984/sync
         # Returns: {"status": "success", "message": "Library sync started"}
         ```
 

@@ -1,5 +1,5 @@
 """When webhook authentication is on, only a stored webhook API key lets a webhook through; signed sign-in
-tokens do not."""
+tokens do not. The webhook service's administrative routes need a stored key whether or not it is on."""
 import pytest
 from starlette.requests import Request
 
@@ -43,3 +43,20 @@ async def test_with_webhook_authentication_off_every_webhook_passes(web_db, monk
     monkeypatch.setattr(webhook_api, "webhook_auth_db", web_db)
 
     assert await webhook_api.authenticate_webhook(webhook_request()) is None
+
+
+async def test_the_administrative_routes_take_a_stored_api_key_with_webhook_authentication_off(web_db, monkeypatch):
+    monkeypatch.setattr(webhook_api, "webhook_auth_db", web_db)
+    key = (await web_db.create_webhook_api_key("Admin", "test"))["key"]
+
+    assert await webhook_api.require_api_key(webhook_request(f"ApiKey {key}")) == "Admin"
+
+
+@pytest.mark.parametrize("authorization", [None, "ApiKey wh_not-a-stored-key"])
+async def test_the_administrative_routes_refuse_a_request_without_a_stored_api_key(web_db, monkeypatch, authorization):
+    monkeypatch.setattr(webhook_api, "webhook_auth_db", web_db)
+
+    with pytest.raises(web_api.HTTPException) as refused:
+        await webhook_api.require_api_key(webhook_request(authorization))
+
+    assert refused.value.status_code == 401

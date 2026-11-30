@@ -58,6 +58,16 @@ async def test_an_initial_sync_that_ran_through_with_some_failures_counts_as_don
     assert (tmp_path / "init_complete").exists()
 
 
+async def test_shutting_down_stops_the_deletion_task(service):
+    await service.process_webhook(WebhookPayload(ItemId="z1", Name="Zodiac", ItemType="Movie",
+                                                 NotificationType="ItemDeleted"))
+    task = service.deletion_cleanup_task
+
+    await service.cleanup()
+
+    assert task.done()
+
+
 async def test_a_manual_sync_returns_while_the_sync_runs(service, monkeypatch):
     release = asyncio.Event()
 

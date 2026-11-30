@@ -1773,8 +1773,15 @@ class WebhookService:
         try:
             self.logger.info("Starting service cleanup...")
 
-            # Signal background tasks to stop
+            # Signal background tasks to stop, and stop the ones that would otherwise run on through a sleep
             self.shutdown_event.set()
+            tasks = [task for task in (self.deletion_cleanup_task, self.manual_sync_task) if task and not task.done()]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if self.pending_deletions:
+                self.logger.warning(f"Shutting down with {len(self.pending_deletions)} deletions still waiting for a "
+                                    f"replacement; their notifications are not sent")
 
             # Close metadata service (which handles TVDB cleanup internally)
             if self.metadata_service:

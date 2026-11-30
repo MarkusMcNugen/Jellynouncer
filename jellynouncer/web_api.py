@@ -28,6 +28,7 @@ License: MIT
 """
 
 import os
+import re
 import sys
 import json
 import secrets
@@ -185,6 +186,22 @@ LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
 if not os.path.exists(LOG_DIR):
     # Fallback to current directory logs if parent doesn't exist
     LOG_DIR = "logs"
+
+# A log file the logs API may read: a plain file name such as jellynouncer.log or the rotated
+# jellynouncer.log.3, never a path.
+LOG_FILE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.log(?:\.\d+)?$")
+
+
+def resolve_log_file(name: str) -> Path:
+    """The log file of that name in the log directory, or in ./logs or /app/logs. Raises ValueError for a
+    name that is not a plain log file name and for a log file that does not exist."""
+    if not name or not LOG_FILE_NAME.match(name):
+        raise ValueError(f"Invalid log file name: {name!r}")
+    for directory in (Path(LOG_DIR), Path("logs"), Path("/app/logs")):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    raise ValueError(f"Log file {name} not found")
 
 # Password hashing
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -1247,27 +1264,8 @@ class WebInterfaceService:
     
     async def get_logs(self, query: LogQuery) -> List[Dict[str, Any]]:
         """Get log entries based on query parameters"""
-        # Use the configured log directory
-        log_path = Path(LOG_DIR) / query.file
-        self.logger.debug(f"Attempting to read log file: {log_path}")
-        
-        if not log_path.exists():
-            self.logger.warning(f"Log file not found: {log_path}")
-            # Try alternative paths
-            alt_paths = [
-                Path("logs") / query.file,
-                Path("/app/logs") / query.file,
-                Path("../logs") / query.file
-            ]
-            for alt_path in alt_paths:
-                self.logger.debug(f"Trying alternative path: {alt_path}")
-                if alt_path.exists():
-                    log_path = alt_path
-                    self.logger.debug(f"Found log file at: {log_path}")
-                    break
-            else:
-                raise ValueError(f"Log file {query.file} not found in any standard location")
-        
+        log_path = resolve_log_file(query.file)
+
         logs = []
         current_log = None
         
@@ -2609,23 +2607,8 @@ async def get_logs(log_query: LogQuery, current_user: Optional[Dict] = Depends(c
 async def get_raw_logs(log_query: LogQuery, current_user: Optional[Dict] = Depends(check_auth_required)):
     """Get raw log content without parsing - preserves multi-line entries"""
     try:
-        # Use the configured log directory
-        log_path = Path(LOG_DIR) / log_query.file
-        
-        if not log_path.exists():
-            # Try alternative paths
-            alt_paths = [
-                Path("logs") / log_query.file,
-                Path("/app/logs") / log_query.file,
-                Path("../logs") / log_query.file
-            ]
-            for alt_path in alt_paths:
-                if alt_path.exists():
-                    log_path = alt_path
-                    break
-            else:
-                raise ValueError(f"Log file {log_query.file} not found")
-        
+        log_path = resolve_log_file(log_query.file)
+
         # Read the raw log content
         with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
             # Read all lines
@@ -2635,31 +2618,15 @@ async def get_raw_logs(log_query: LogQuery, current_user: Optional[Dict] = Depen
             if log_query.lines and log_query.lines > 0:
                 lines = lines[-log_query.lines:]
             
-            # Join lines to preserve original formatting
-            raw_content = ''.join(lines)
-            
-            # Apply simple text filtering if requested
+            # Each filter narrows the lines the previous one kept
             if log_query.search:
-                filtered_lines = []
-                for line in lines:
-                    if log_query.search.lower() in line.lower():
-                        filtered_lines.append(line)
-                raw_content = ''.join(filtered_lines)
-            
+                lines = [line for line in lines if log_query.search.lower() in line.lower()]
             if log_query.level:
-                filtered_lines = []
-                for line in lines:
-                    if f"[{log_query.level}]" in line:
-                        filtered_lines.append(line)
-                raw_content = ''.join(filtered_lines)
-            
+                lines = [line for line in lines if f"[{log_query.level}]" in line]
             if log_query.component:
-                filtered_lines = []
-                for line in lines:
-                    if f"[{log_query.component}" in line:
-                        filtered_lines.append(line)
-                raw_content = ''.join(filtered_lines)
-        
+                lines = [line for line in lines if f"[{log_query.component}" in line]
+            raw_content = ''.join(lines)
+
         return {"content": raw_content, "type": "raw"}
         
     except ValueError as e:

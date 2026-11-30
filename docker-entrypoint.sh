@@ -116,13 +116,6 @@ exec_as_app_user() {
 # Enable Bash 5.2 strict mode for enterprise error handling
 set -euo pipefail
 
-# Enable extended debugging if DEBUG environment variable is set
-# This uses Bash 5.2's enhanced debugging capabilities
-if [[ "${DEBUG:-false}" == "true" ]]; then
-    set -x
-    export PS4='+(${BASH_SOURCE}:${LINENO}): ${FUNCNAME[0]:+${FUNCNAME[0]}(): }'
-fi
-
 # Set Internal Field Separator to default for security
 IFS=$' \t\n'
 

@@ -57,7 +57,8 @@ print(f"[WEB_API MODULE] Starting web_api.py import (Python {sys.version})", flu
 print("[WEB_API MODULE] Importing config_models...", flush=True)
 try:
     from jellynouncer.config_models import (
-        ConfigurationValidator, HIDDEN, is_placeholder, secret_slots, validation_error_summary
+        ConfigurationValidator, HIDDEN, is_discord_webhook_url, is_placeholder, secret_slots,
+        validation_error_summary
     )
     print("[WEB_API MODULE] config_models imported successfully", flush=True)
 except Exception as e:
@@ -2179,19 +2180,28 @@ async def test_jellyfin_connection(
     config: Dict[str, Any],
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Test Jellyfin server connection"""
+    """Tests a Jellyfin server connection. The masked API key stands for the stored key only when the server URL
+    is the stored server's, so the stored key is never sent to another server."""
+    api_key = config.get("api_key")
+    if is_placeholder(api_key):
+        stored = web_service.config.jellyfin if web_service.config else None
+        if stored is None or (config.get("server_url") or "").rstrip("/") != stored.server_url.rstrip("/"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Enter the API key to test a server other than the saved one")
+        api_key = stored.api_key
+
     try:
         # Import Jellyfin API client and config model
         from jellynouncer.jellyfin_api import JellyfinAPI
         from jellynouncer.config_models import JellyfinConfig
-        
+
         # Create temporary config object
         jellyfin_config = JellyfinConfig(
             server_url=config.get("server_url"),
-            api_key=config.get("api_key"),
+            api_key=api_key,
             user_id=config.get("user_id")
         )
-        
+
         # Create temporary client with config object
         jellyfin = JellyfinAPI(jellyfin_config)
         
@@ -2218,14 +2228,19 @@ async def test_discord_webhook(
     config: Dict[str, Any],
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Test Discord webhook"""
+    """Sends a test message to a Discord webhook. The masked URL stands for the stored URL of that webhook; any
+    other address is refused, so the server posts only to Discord webhooks."""
+    webhook_url = config.get("url")
+    if is_placeholder(webhook_url):
+        stored = web_service.config.discord.webhooks.get(webhook_name) if web_service.config else None
+        webhook_url = stored.url if stored else None
+    if not is_discord_webhook_url(webhook_url):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A Discord webhook URL is required: https://discord.com/api/webhooks/<id>/<token>"
+        )
+
     try:
-        import aiohttp
-        
-        webhook_url = config.get("url")
-        if not webhook_url:
-            raise ValueError("Webhook URL is required")
-        
         # Send test message
         async with aiohttp.ClientSession() as session:
             test_message = {
@@ -2253,7 +2268,7 @@ async def test_discord_webhook(
             }
             
             async with session.post(webhook_url, json=test_message) as response:
-                if response.status == 204:
+                if response.status in (200, 204):
                     return {
                         "success": True,
                         "message": "Test message sent successfully"

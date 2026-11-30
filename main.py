@@ -77,15 +77,16 @@ class ServiceLauncher:
             # Import here to avoid circular imports
             from jellynouncer import webhook_api
             
-            logger.info("Starting Webhook Service on port 1984...")
-            
+            port = webhook_api.listener_port()
+            logger.info(f"Starting Webhook Service on port {port}...")
+
             # Run the webhook service
             import uvicorn
             from jellynouncer.security_middleware import proxy_settings
             uvicorn.run(
                 "jellynouncer.webhook_api:app",
                 host="0.0.0.0",
-                port=1984,
+                port=port,
                 log_level=os.environ.get("LOG_LEVEL", "info").lower(),
                 access_log=False,  # We have our own logging
                 **proxy_settings()

@@ -1,11 +1,45 @@
 """The launcher stops both services and exits 1 when one dies on its own, shuts down without an error when a stop
-signal ended a service, and takes the log directory from LOG_DIR wherever it runs."""
+signal ended a service, takes the log directory from LOG_DIR wherever it runs, and starts the webhook service on
+the port its configuration names."""
+import json
 import logging
 import signal
+from pathlib import Path
 
 import pytest
 
 import main
+from jellynouncer import webhook_api
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL", "PORT")
+
+
+@pytest.fixture
+def config_with_port(tmp_path, monkeypatch):
+    """A configuration file that validates, with server.port 2984, and no environment overrides set."""
+    for name in ENV_OVERRIDES:
+        monkeypatch.delenv(name, raising=False)
+    settings = json.loads((ROOT / "config" / "config.json").read_text(encoding="utf-8"))
+    settings["jellyfin"].update(server_url="http://jellyfin:8096", api_key="0123456789abcdef" * 2,
+                                user_id="fedcba9876543210" * 2)
+    settings["discord"]["webhooks"]["default"]["url"] = "https://discord.com/api/webhooks/1/general"
+    settings["templates"]["directory"] = str(ROOT / "templates")
+    settings["server"]["port"] = 2984
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    return str(path)
+
+
+def test_the_webhook_service_listens_on_the_configured_port(config_with_port, monkeypatch):
+    assert webhook_api.listener_port(config_with_port) == 2984
+
+    monkeypatch.setenv("PORT", "3984")
+    assert webhook_api.listener_port(config_with_port) == 3984
+
+
+def test_the_webhook_service_listens_on_1984_without_a_configuration(config_with_port, tmp_path):
+    assert webhook_api.listener_port(str(tmp_path / "missing.json")) == 1984
 
 
 class FakeProcess:

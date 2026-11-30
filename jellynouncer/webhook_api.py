@@ -253,6 +253,15 @@ app = FastAPI(
 webhook_auth_db = WebDatabaseManager()
 
 
+def listener_port(config_path: str = "/app/config/config.json") -> int:
+    """The port the webhook service listens on: server.port, which the PORT environment variable overrides, or 1984
+    when the configuration does not load."""
+    try:
+        return ConfigurationValidator().load_and_validate_config(config_path).server.port
+    except SystemExit:
+        return 1984
+
+
 async def api_key_name(request: Request) -> Optional[str]:
     """The name of the stored, active webhook API key an "Authorization: ApiKey <key>" header carries, or None."""
     auth_header = request.headers.get("authorization", "")

@@ -1465,8 +1465,9 @@ async def log_requests(request: Request, call_next):
         elif request.url.path in ["/", "/config", "/templates", "/logs", "/overview"]:
             logger.debug(f"[{request_id}] SPA route request: {request.url.path} - should serve index.html")
     logger.debug(f"[{request_id}] Client: {request.client.host if request.client else 'unknown'}")
-    logger.debug(f"[{request_id}] Headers: {dict(request.headers)}")
-    logger.debug(f"[{request_id}] Query params: {dict(request.query_params)}")
+    # Names only: values carry bearer tokens, cookies, passwords and refresh tokens.
+    logger.debug(f"[{request_id}] Header names: {sorted(request.headers.keys())}")
+    logger.debug(f"[{request_id}] Query parameter names: {sorted(request.query_params.keys())}")
     
     # Log request body for POST/PUT/PATCH (be careful with sensitive data)
     if request.method in ["POST", "PUT", "PATCH"]:
@@ -1475,19 +1476,8 @@ async def log_requests(request: Request, call_next):
             try:
                 body = await request.body()
                 if body:
+                    # Size only: bodies carry configuration values such as API keys and webhook URLs.
                     logger.debug(f"[{request_id}] Request body size: {len(body)} bytes")
-                    # Only log small bodies to avoid cluttering logs
-                    if len(body) < 1000:
-                        try:
-                            body_json = json.loads(body)
-                            # Mask sensitive fields
-                            if "password" in body_json:
-                                body_json["password"] = "***MASKED***"
-                            if "api_key" in body_json:
-                                body_json["api_key"] = "***MASKED***"
-                            logger.debug(f"[{request_id}] Request body: {json.dumps(body_json, indent=2)}")
-                        except json.JSONDecodeError:
-                            logger.debug(f"[{request_id}] Request body (non-JSON): {body[:200]}...")
                 # Need to recreate the request body stream
                 from starlette.datastructures import Headers
                 from starlette.requests import Request as StarletteRequest

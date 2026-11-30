@@ -1,7 +1,23 @@
 """Notification history rows are listed while recent and removed once older than the retention period."""
 from datetime import datetime, timedelta, timezone
 
+from jellynouncer import web_api
 from jellynouncer.web_database import WebDatabaseManager
+
+
+async def test_every_page_of_a_large_history_is_listed(web_db, monkeypatch):
+    monkeypatch.setattr(web_api.web_service, "web_db", web_db)
+    now = datetime.now(timezone.utc)
+    with web_db._connect() as conn:
+        conn.executemany("INSERT INTO notification_history (item_id, item_name, event_type, status, timestamp) "
+                         "VALUES (?, ?, 'new', 'sent', ?)",
+                         [(f"item-{n}", f"Item {n}", (now - timedelta(seconds=n)).isoformat()) for n in range(1050)])
+
+    last_page = await web_api.get_notifications(page=21, limit=50, hours=1, current_user=None)
+
+    assert (last_page["total"], last_page["total_pages"]) == (1050, 21)
+    assert [notification["id"] for notification in last_page["notifications"]] == [
+        f"item-{n}" for n in range(1000, 1050)]
 
 
 async def test_a_notification_is_recorded_in_utc_with_its_offset(web_db):

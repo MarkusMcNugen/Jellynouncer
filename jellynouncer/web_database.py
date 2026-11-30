@@ -807,10 +807,20 @@ class WebDatabaseManager:
     
     # ==================== Notification History ====================
     
-    async def get_recent_notifications(self, limit: int = 20, hours: int = 4) -> list:
+    async def count_recent_notifications(self, hours: int = 4) -> int:
+        """How many notifications the history holds from the last hours"""
+        if not self.initialized:
+            await self.initialize()
+
+        cutoff_time = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM notification_history WHERE timestamp >= ?",
+                                (cutoff_time,)).fetchone()[0]
+
+    async def get_recent_notifications(self, limit: int = 20, hours: int = 4, offset: int = 0) -> list:
         """
-        Get recent notifications with their delivery status.
-        Default: last 4 hours, max 20 items.
+        The notifications of the last hours with their delivery status, newest first: limit of them, after skipping
+        offset.
         """
         import json
         from datetime import datetime, timedelta
@@ -838,9 +848,9 @@ class WebDatabaseManager:
                     metadata
                 FROM notification_history
                 WHERE timestamp >= ?
-                ORDER BY timestamp DESC
-                LIMIT ?
-            """, (cutoff_time, limit))
+                ORDER BY timestamp DESC, id DESC
+                LIMIT ? OFFSET ?
+            """, (cutoff_time, limit, offset))
             
             notifications = []
             for row in cursor:
@@ -856,11 +866,11 @@ class WebDatabaseManager:
                     "processing_time_ms": row['processing_time_ms']
                 }
                 
-                # Parse metadata if present
+                # Metadata that is not valid JSON is left out
                 if row['metadata']:
                     try:
                         notification['metadata'] = json.loads(row['metadata'])
-                    except:
+                    except ValueError:
                         pass
                 
                 notifications.append(notification)

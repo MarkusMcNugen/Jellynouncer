@@ -1687,18 +1687,12 @@ async def get_notifications(
     
     try:
         if web_service.web_db:
-            # Calculate offset for pagination
-            offset = (page - 1) * limit
-            
-            # Get total count (for pagination info)
-            all_notifications = await web_service.web_db.get_recent_notifications(limit=1000, hours=hours)
-            total_count = len(all_notifications)
-            
-            # Get paginated subset
-            paginated_notifications = all_notifications[offset:offset + limit]
-            
+            total_count = await web_service.web_db.count_recent_notifications(hours=hours)
+            notifications = await web_service.web_db.get_recent_notifications(
+                limit=limit, hours=hours, offset=(page - 1) * limit)
+
             return {
-                "notifications": paginated_notifications,
+                "notifications": notifications,
                 "page": page,
                 "limit": limit,
                 "total": total_count,

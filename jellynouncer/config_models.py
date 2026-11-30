@@ -46,6 +46,7 @@ Classes:
 import os
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 from urllib.parse import urlparse
@@ -53,6 +54,19 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, Field, ConfigDict, ValidationError, field_validator, model_validator
 from .utils import get_logger
+
+# Discord webhook URLs as the Discord clients hand them out: discord.com and its canary and ptb
+# subdomains, the older discordapp.com, optionally with an API version, the /slack or /github
+# compatibility suffix, and query parameters such as ?thread_id=.
+DISCORD_WEBHOOK_URL = re.compile(
+    r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_-]+"
+    r"(?:/(?:slack|github))?/?(?:\?[^\s#]*)?$"
+)
+
+
+def is_discord_webhook_url(url: Optional[str]) -> bool:
+    """True for a Discord webhook URL, the only address notifications and webhook tests may be sent to."""
+    return bool(url) and DISCORD_WEBHOOK_URL.match(url.strip()) is not None
 
 
 # ==================== JELLYFIN CONFIGURATION ====================
@@ -285,10 +299,9 @@ class WebhookConfig(BaseModel):
 
         v = v.strip()
 
-        # Discord webhooks always follow this specific URL pattern
-        if not v.startswith('https://discord.com/api/webhooks/'):
+        if not is_discord_webhook_url(v):
             raise ValueError(
-                f"Discord webhook URL must start with 'https://discord.com/api/webhooks/': {v}"
+                "Discord webhook URL must look like https://discord.com/api/webhooks/<id>/<token>"
             )
 
         return v

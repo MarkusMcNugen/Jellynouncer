@@ -7,8 +7,21 @@ from types import SimpleNamespace
 from jellynouncer.config_models import JellyfinConfig, MetadataServicesConfig, TVDBConfig
 from jellynouncer.jellyfin_api import JellyfinAPI
 from jellynouncer.metadata_omdb import OMDbAPI
+from jellynouncer import metadata_services
 from jellynouncer.metadata_services import MetadataService
 from jellynouncer.metadata_tmdb import TMDbAPI
+
+
+def test_cached_ratings_expire_after_cache_duration_hours(monkeypatch):
+    service = MetadataService(MetadataServicesConfig(cache_duration_hours=1))
+    now = [1000.0]
+    monkeypatch.setattr(metadata_services, "time", SimpleNamespace(time=lambda: now[0]))
+    service._set_cached_metadata("omdb:tt0113277", {"imdbRating": "8.3"})
+
+    now[0] += 3599
+    assert service._get_cached_metadata("omdb:tt0113277") == {"imdbRating": "8.3"}
+    now[0] += 2
+    assert service._get_cached_metadata("omdb:tt0113277") is None
 
 
 async def test_tvdb_logs_in_with_the_subscriber_pin_and_uses_its_own_settings():
@@ -70,7 +83,10 @@ async def test_a_jellyfin_request_does_not_hold_the_event_loop():
     assert item is not None and loop_ran.is_set()
 
 
-async def test_a_tmdb_request_does_not_hold_the_event_loop():
+async def test_a_tmdb_request_does_not_hold_the_event_loop(monkeypatch):
+    # tmdbv3api writes TMDB_API_KEY into the environment; registered here so it is removed afterwards
+    monkeypatch.setenv("TMDB_API_KEY", "unset")
+    monkeypatch.delenv("TMDB_API_KEY")
     api = TMDbAPI(api_key="key", enabled=True)
     api.enabled = True  # as initialize() leaves it once TMDb answers
     loop_ran = threading.Event()

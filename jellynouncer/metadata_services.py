@@ -20,6 +20,7 @@ License: MIT
 
 import asyncio
 import logging
+import time
 from typing import Optional, Dict, Any
 
 import aiohttp
@@ -288,32 +289,25 @@ class MetadataService:
             return f"{provider}:{item.item_id}:{item.name}"
     
     def _get_cached_metadata(self, cache_key: str) -> Optional[Any]:
-        """
-        Get cached metadata if available, from the size-limited dictionary _set_cached_metadata fills.
+        """The metadata _set_cached_metadata stored under cache_key, or None when there is none or it is older than
+        cache_duration_hours; an expired entry is removed."""
+        entry = self._metadata_cache.get(cache_key)
+        if entry is None:
+            return None
+        stored_at, metadata = entry
+        if time.time() - stored_at > self.cache_duration_hours * 3600:
+            del self._metadata_cache[cache_key]
+            return None
+        return metadata
 
-        Args:
-            cache_key: Cache key for the metadata
-            
-        Returns:
-            Optional[Any]: Cached metadata or None
-        """
-        return self._metadata_cache.get(cache_key)
-    
     def _set_cached_metadata(self, cache_key: str, metadata: Any) -> None:
-        """
-        Store metadata in cache.
-        
-        Args:
-            cache_key: Cache key for the metadata
-            metadata: Metadata to cache
-        """
-        # Implement simple size limit
+        """Stores metadata under cache_key with the time it was stored; when the cache holds _cache_max_size entries,
+        the oldest stored goes first."""
         if len(self._metadata_cache) >= self._cache_max_size:
-            # Remove oldest items (simple FIFO for now)
             oldest_key = next(iter(self._metadata_cache))
             del self._metadata_cache[oldest_key]
-        
-        self._metadata_cache[cache_key] = metadata
+
+        self._metadata_cache[cache_key] = (time.time(), metadata)
 
     async def _fetch_omdb_metadata(self, item: MediaItem) -> Optional[Any]:
         """

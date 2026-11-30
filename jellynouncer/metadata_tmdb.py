@@ -25,6 +25,8 @@ import logging
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field, asdict
 
+import asyncio
+
 from tmdbv3api import TMDb, Movie, TV, Season, Episode, Search, Configuration
 from tmdbv3api.exceptions import TMDbException
 
@@ -256,7 +258,12 @@ class TMDbAPI:
             self.logger.error(f"Failed to initialize TMDb client: {e}")
             self.enabled = False
 
-    def _make_request(self, client_method, *args, **kwargs) -> Optional[Any]:
+    async def _make_request(self, client_method, *args, **kwargs) -> Optional[Any]:
+        """Runs a TMDb request in a worker thread: tmdbv3api is synchronous and would otherwise hold the event loop,
+        and every webhook and request with it, for the whole HTTP round trip."""
+        return await asyncio.to_thread(self._request_now, client_method, *args, **kwargs)
+
+    def _request_now(self, client_method, *args, **kwargs) -> Optional[Any]:
         """
         Make TMDb API request with error handling and retry logic.
 
@@ -520,13 +527,13 @@ class TMDbAPI:
         # Try by TMDb ID first
         if item.tmdb_id:
             self.logger.debug(f"Fetching TMDb movie by ID: {item.tmdb_id}")
-            movie_data = self._make_request(self.movie_client.details, item.tmdb_id)
+            movie_data = await self._make_request(self.movie_client.details, item.tmdb_id)
 
         # Fall back to search by title using Search().movies()
         if not movie_data and item.name:
             self.logger.debug(f"Searching TMDb for movie: {item.name}")
             # Use Search().movies() as recommended in deprecation warning
-            search_results = self._make_request(
+            search_results = await self._make_request(
                 self.search_client.movies,
                 term=item.name,
                 page=1
@@ -537,7 +544,7 @@ class TMDbAPI:
                 first_result = search_results[0]
                 movie_id = first_result.id if hasattr(first_result, 'id') else first_result.get('id')
                 if movie_id:
-                    movie_data = self._make_request(self.movie_client.details, movie_id)
+                    movie_data = await self._make_request(self.movie_client.details, movie_id)
 
         if movie_data:
             return self._parse_movie_response(movie_data)
@@ -559,13 +566,13 @@ class TMDbAPI:
         # Try by TMDb ID first
         if item.tmdb_id:
             self.logger.debug(f"Fetching TMDb TV series by ID: {item.tmdb_id}")
-            tv_data = self._make_request(self.tv_client.details, item.tmdb_id)
+            tv_data = await self._make_request(self.tv_client.details, item.tmdb_id)
 
         # Fall back to search by title using Search().tv_shows()
         if not tv_data and item.name:
             self.logger.debug(f"Searching TMDb for TV series: {item.name}")
             # Use Search().tv_shows() as recommended in deprecation warning
-            search_results = self._make_request(
+            search_results = await self._make_request(
                 self.search_client.tv_shows,
                 term=item.name,
                 page=1
@@ -576,7 +583,7 @@ class TMDbAPI:
                 first_result = search_results[0]
                 tv_id = first_result.id if hasattr(first_result, 'id') else first_result.get('id')
                 if tv_id:
-                    tv_data = self._make_request(self.tv_client.details, tv_id)
+                    tv_data = await self._make_request(self.tv_client.details, tv_id)
 
         if tv_data:
             return self._parse_tv_response(tv_data)
@@ -601,7 +608,7 @@ class TMDbAPI:
             series_tmdb_id = item.tmdb_id
         elif item.series_name:
             # Search for the series first using Search().tv_shows()
-            search_results = self._make_request(
+            search_results = await self._make_request(
                 self.search_client.tv_shows,
                 term=item.series_name,
                 page=1
@@ -617,7 +624,7 @@ class TMDbAPI:
                 f"S{item.season_number}E{item.episode_number}"
             )
 
-            episode_data = self._make_request(
+            episode_data = await self._make_request(
                 self.episode_client.details,
                 series_tmdb_id,
                 item.season_number,
@@ -646,7 +653,7 @@ class TMDbAPI:
             series_tmdb_id = item.tmdb_id
         elif item.series_name:
             # Search for the series first using Search().tv_shows()
-            search_results = self._make_request(
+            search_results = await self._make_request(
                 self.search_client.tv_shows,
                 term=item.series_name,
                 page=1
@@ -661,7 +668,7 @@ class TMDbAPI:
                 f"Fetching TMDb season: Series {series_tmdb_id} Season {item.season_number}"
             )
 
-            season_data = self._make_request(
+            season_data = await self._make_request(
                 self.season_client.details,
                 series_tmdb_id,
                 item.season_number

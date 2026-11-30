@@ -5,6 +5,24 @@ import threading
 from types import SimpleNamespace
 
 from jellynouncer.metadata_omdb import OMDbAPI
+from jellynouncer.metadata_tmdb import TMDbAPI
+
+
+async def test_a_tmdb_request_does_not_hold_the_event_loop():
+    api = TMDbAPI(api_key="key", enabled=True)
+    api.enabled = True  # as initialize() leaves it once TMDb answers
+    loop_ran = threading.Event()
+
+    def details(tmdb_id):
+        # Answers only once another coroutine has run, which none can while this call holds the event loop
+        return {"id": tmdb_id, "title": "Heat"} if loop_ran.wait(timeout=5) else None
+
+    async def another_coroutine():
+        loop_ran.set()
+
+    response, _ = await asyncio.gather(api._make_request(details, 949), another_coroutine())
+
+    assert response is not None and loop_ran.is_set()
 
 
 async def test_an_omdb_request_does_not_hold_the_event_loop():

@@ -744,12 +744,15 @@ services:
 The system intelligently handles sensitive values to prevent accidental exposure:
 
 1. **Display Behavior**:
-   - Sensitive values show as `**HIDDEN**` in the web UI
-   - Applies to API keys, JWT secrets, webhook URLs, passwords
+   - A secret that is set shows as `***HIDDEN***` in the web UI and the config API; an empty one shows as empty
+   - Applies to the Jellyfin, OMDb, TMDb and TVDB API keys, the TVDB subscriber PIN, every Discord webhook URL,
+     the JWT secret, the web interface password and the SSL PFX password
 
 2. **Save Behavior**:
-   - Values from environment variables: Can save `**HIDDEN**` (env var takes precedence)
-   - Values from config.json: Preserves actual value (prevents data loss)
+   - Sending `***HIDDEN***` (or `**HIDDEN**`) back keeps the stored value, so config.json never holds the placeholder
+   - Saved settings are validated with the environment variable overrides applied, so a value supplied by an
+     environment variable can stay empty in config.json
+   - A placeholder found in config.json is never used as a secret: the field is treated as unset and the log names it
 
 #### Emergency Access Recovery
 

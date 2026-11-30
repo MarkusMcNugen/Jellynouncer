@@ -56,7 +56,9 @@ print(f"[WEB_API MODULE] Starting web_api.py import (Python {sys.version})", flu
 # Import Jellynouncer modules
 print("[WEB_API MODULE] Importing config_models...", flush=True)
 try:
-    from jellynouncer.config_models import ConfigurationValidator
+    from jellynouncer.config_models import (
+        ConfigurationValidator, HIDDEN, is_placeholder, secret_slots, validation_error_summary
+    )
     print("[WEB_API MODULE] config_models imported successfully", flush=True)
 except Exception as e:
     print(f"[WEB_API MODULE] ERROR importing config_models: {e}", flush=True)
@@ -187,6 +189,16 @@ LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
 if not os.path.exists(LOG_DIR):
     # Fallback to current directory logs if parent doesn't exist
     LOG_DIR = "logs"
+
+
+def mask_config_secrets(config_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """Replaces every secret that is set in a config dump with HIDDEN, in place, and returns the dump.
+    An empty secret keeps its empty value, so the client can tell a secret that is set from one that is not."""
+    for container, key, _ in secret_slots(config_dict):
+        if container[key]:
+            container[key] = HIDDEN
+    return config_dict
+
 
 # A log file the logs API may read: a plain file name such as jellynouncer.log or the rotated
 # jellynouncer.log.3, never a path.
@@ -1102,20 +1114,7 @@ class WebInterfaceService:
         
         # Remove sensitive information unless requested
         if not include_sensitive:
-            # Remove API keys and webhook URLs
-            if "jellyfin" in config_dict:
-                config_dict["jellyfin"]["api_key"] = "***HIDDEN***"
-                
-            if "discord" in config_dict:
-                for key in config_dict["discord"]:
-                    if "webhook_url" in key:
-                        config_dict["discord"][key] = "***HIDDEN***" if config_dict["discord"][key] else None
-            
-            if "metadata_services" in config_dict:
-                for service in ["omdb", "tmdb", "tvdb"]:
-                    if service in config_dict["metadata_services"]:
-                        if "api_key" in config_dict["metadata_services"][service]:
-                            config_dict["metadata_services"][service]["api_key"] = "***HIDDEN***"
+            mask_config_secrets(config_dict)
         
         return config_dict
     
@@ -1128,52 +1127,29 @@ class WebInterfaceService:
             with open(config_path, 'r') as f:
                 config_data = json.load(f)
             
-            # Update the value
+            # Update the value; a secret sent back as the placeholder keeps its stored value
             if section not in config_data:
                 config_data[section] = {}
-            
-            # Check if this value is from environment variable
-            env_var_map = {
-                ('jellyfin', 'api_key'): 'JELLYFIN_API_KEY',
-                ('jellyfin', 'server_url'): 'JELLYFIN_SERVER_URL',
-                ('jellyfin', 'user_id'): 'JELLYFIN_USER_ID',
-                ('metadata_services.omdb', 'api_key'): 'OMDB_API_KEY',
-                ('metadata_services.tmdb', 'api_key'): 'TMDB_API_KEY',
-                ('metadata_services.tvdb', 'api_key'): 'TVDB_API_KEY',
-                ('web_interface', 'jwt_secret'): 'JWT_SECRET_KEY',
-                ('discord.webhooks.default', 'url'): 'DISCORD_WEBHOOK_URL',
-            }
-            
-            env_var = env_var_map.get((section, key))
-            is_from_env = env_var and os.environ.get(env_var) is not None
-            
-            if value == "**HIDDEN**":
-                if is_from_env:
-                    # It's OK to save **HIDDEN** because env var takes precedence
-                    self.logger.debug(f"Saving hidden placeholder for {section}.{key} (env var overrides)")
-                    config_data[section][key] = value
-                else:
-                    # Preserve the existing value from config
-                    self.logger.debug(f"Preserving existing value for {section}.{key} (not from env var)")
-                    # Don't update the value, keep what's there
-            else:
-                # Update with the new value
+            if not is_placeholder(value):
                 config_data[section][key] = value
-            
-            # Validate the new configuration using Pydantic model
-            from jellynouncer.config_models import AppConfig
-            validated_config = AppConfig(**config_data)
-            
+
+            # Validate the configuration as the application will run it
+            validated_config = ConfigurationValidator().validate_config_data(config_data)
+
             # Save the updated config
             with open(config_path, 'w') as f:
                 json.dump(config_data, f, indent=2)
-            
+
             # Update in-memory config
             self.config = validated_config
-            
+
             self.logger.info(f"Updated config: {section}.{key}")
             return True
-            
+
+        except ValidationError as e:
+            summary = validation_error_summary(e)
+            self.logger.error(f"Failed to update config: {summary}")
+            raise ValueError(f"Configuration update failed: {summary}")
         except Exception as e:
             self.logger.error(f"Failed to update config: {e}")
             raise ValueError(f"Configuration update failed: {str(e)}")
@@ -2102,65 +2078,32 @@ async def update_full_config(
         with open(config_path, 'r') as f:
             current_config = json.load(f)
         
-        # Merge configs, preserving actual values where frontend sends "**HIDDEN**"
-        def merge_configs(current: Dict, new: Dict, path: str = "") -> Dict:
-            """Recursively merge configs, preserving values marked as hidden"""
+        # Merge the sent configuration over the stored one. A secret sent back as the placeholder keeps
+        # its stored value; when nothing real is stored it stays unset, so the file never holds the placeholder.
+        def merge_configs(current: Dict, new: Dict) -> Dict:
+            """Recursively merges new over current; keys only current holds are kept"""
             result = {}
-            
-            # Environment variable mappings for checking if values come from env
-            env_var_map = {
-                'jellyfin.api_key': 'JELLYFIN_API_KEY',
-                'jellyfin.server_url': 'JELLYFIN_SERVER_URL',
-                'jellyfin.user_id': 'JELLYFIN_USER_ID',
-                'metadata_services.omdb.api_key': 'OMDB_API_KEY',
-                'metadata_services.tmdb.api_key': 'TMDB_API_KEY',
-                'metadata_services.tvdb.api_key': 'TVDB_API_KEY',
-                'web_interface.jwt_secret': 'JWT_SECRET_KEY',
-                'discord.webhooks.default.url': 'DISCORD_WEBHOOK_URL',
-                'discord.webhooks.movies.url': 'DISCORD_WEBHOOK_MOVIES_URL',
-                'discord.webhooks.tv.url': 'DISCORD_WEBHOOK_TV_URL',
-                'discord.webhooks.music.url': 'DISCORD_WEBHOOK_MUSIC_URL',
-            }
-            
             for key, new_value in new.items():
-                current_path = f"{path}.{key}" if path else key
-                
-                if key not in current:
-                    # New key, use the new value
-                    result[key] = new_value
-                elif isinstance(new_value, dict) and isinstance(current.get(key), dict):
-                    # Both are dicts, recursively merge
-                    result[key] = merge_configs(current[key], new_value, current_path)
-                elif new_value == "**HIDDEN**":
-                    # Check if this field is from environment variable
-                    env_var = env_var_map.get(current_path)
-                    is_from_env = env_var and os.environ.get(env_var) is not None
-                    
-                    if is_from_env:
-                        # It's OK to save **HIDDEN** because env var takes precedence
-                        result[key] = new_value
-                        logger.debug(f"Saving hidden placeholder for {current_path} (env var overrides)")
-                    else:
-                        # Preserve the existing value from config
-                        result[key] = current[key]
-                        logger.debug(f"Preserving existing value for {current_path} (not from env var)")
+                stored = current.get(key)
+                if isinstance(new_value, dict):
+                    result[key] = merge_configs(stored if isinstance(stored, dict) else {}, new_value)
+                elif is_placeholder(new_value):
+                    if key in current:
+                        result[key] = None if is_placeholder(stored) else stored
                 else:
-                    # Use the new value
                     result[key] = new_value
-            
-            # Include any keys from current that aren't in new (shouldn't happen but be safe)
+
             for key in current:
                 if key not in result:
                     result[key] = current[key]
-            
+
             return result
         
         # Merge the configurations
         merged_config = merge_configs(current_config, config_data)
         
-        # Validate the merged configuration using Pydantic model
-        from jellynouncer.config_models import AppConfig
-        validated_config = AppConfig(**merged_config)
+        # Validate the configuration as the application will run it
+        validated_config = ConfigurationValidator().validate_config_data(merged_config)
         
         # Save the merged config (with actual values, not hidden placeholders)
         with open(config_path, 'w') as f:
@@ -2182,11 +2125,10 @@ async def update_full_config(
         return {"success": True, "message": "Configuration saved successfully"}
         
     except ValidationError as e:
-        logger.error(f"Configuration validation failed: {e.errors()}")
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=e.errors()
-        )
+        # Paths and messages only: an error's input value can be a stored secret the client never saw
+        errors = [{"loc": item["loc"], "msg": item["msg"], "type": item["type"]} for item in e.errors()]
+        logger.error(f"Configuration validation failed: {validation_error_summary(e)}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=errors)
     except Exception as e:
         logger.error(f"Error updating full config: {str(e)}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

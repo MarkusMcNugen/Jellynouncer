@@ -43,12 +43,13 @@ Classes:
     License: MIT
 """
 
+import copy
 import os
 import json
 import logging
 import re
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Iterator, Optional, List, Tuple
 from urllib.parse import urlparse
 
 import yaml
@@ -67,6 +68,55 @@ DISCORD_WEBHOOK_URL = re.compile(
 def is_discord_webhook_url(url: Optional[str]) -> bool:
     """True for a Discord webhook URL, the only address notifications and webhook tests may be sent to."""
     return bool(url) and DISCORD_WEBHOOK_URL.match(url.strip()) is not None
+
+
+# What the config API shows in place of a secret that is set. The second spelling is what older
+# frontends and API clients send back.
+HIDDEN = "***HIDDEN***"
+HIDDEN_VALUES = frozenset({HIDDEN, "**HIDDEN**"})
+
+# The configuration's secrets, as key paths into its dict form; "*" matches every webhook name.
+SECRET_FIELDS = (
+    ("jellyfin", "api_key"),
+    ("discord", "webhooks", "*", "url"),
+    ("metadata_services", "omdb", "api_key"),
+    ("metadata_services", "tmdb", "api_key"),
+    ("metadata_services", "tvdb", "api_key"),
+    ("metadata_services", "tvdb", "subscriber_pin"),
+    ("web_interface", "jwt_secret"),
+    ("web_interface", "password"),
+    ("ssl", "pfx_password"),
+)
+
+
+def is_placeholder(value: Any) -> bool:
+    """True when a value is the config API's stand-in for a secret rather than a secret: sent back by a
+    client it keeps the stored value, and found in a configuration file it leaves the secret unset."""
+    return isinstance(value, str) and value in HIDDEN_VALUES
+
+
+def secret_slots(config_data: Dict[str, Any]) -> Iterator[Tuple[Dict[str, Any], str, str]]:
+    """Yields (container, key, name) for every secret present in a configuration dict: container[key]
+    holds the secret and name is its dotted path, such as discord.webhooks.movies.url."""
+    def walk(node: Any, path: Tuple[str, ...], prefix: Tuple[str, ...]):
+        if not isinstance(node, dict):
+            return
+        head, rest = path[0], path[1:]
+        for name in (list(node) if head == "*" else [head]):
+            if rest:
+                yield from walk(node.get(name), rest, prefix + (name,))
+            elif name in node:
+                yield node, name, ".".join(prefix + (name,))
+
+    for field_path in SECRET_FIELDS:
+        yield from walk(config_data, field_path, ())
+
+
+def validation_error_summary(error: ValidationError) -> str:
+    """Each failing field's path and message, without the input values, which can hold secrets."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'config'}: {item['msg']}" for item in error.errors()
+    )
 
 
 # ==================== JELLYFIN CONFIGURATION ====================
@@ -1305,21 +1355,16 @@ class ConfigurationValidator:
             # Step 1: Load base configuration from file
             config_data = self._load_config_file(config_path)
 
-            # Step 2: Apply environment variable overrides
-            self._apply_env_overrides(config_data)
-            
-            # Step 2.5: Ensure all watch_changes fields are present with proper defaults
-            self._ensure_watch_changes_defaults(config_data)
+            # Step 2: Apply environment overrides and defaults, unset placeholder secrets, and validate
+            # with the Pydantic models (automatic type conversion and validation)
+            config = self.validate_config_data(config_data)
 
-            # Step 3: Validate using Pydantic models (automatic type conversion and validation)
-            config = AppConfig(**config_data)
-
-            # Step 4: Perform additional custom validation
+            # Step 3: Perform additional custom validation
             self._validate_jellyfin_config(config.jellyfin)
             self._validate_discord_config(config.discord)
             self._validate_template_files(config.templates)
 
-            # Step 5: Report results and exit if there are errors
+            # Step 4: Report results and exit if there are errors
             self._report_validation_results()
 
             self.logger.info("Configuration loaded and validated successfully")
@@ -1335,6 +1380,40 @@ class ConfigurationValidator:
         except Exception as e:
             self.logger.error(f"Configuration validation failed: {e}")
             raise SystemExit(1)
+
+    def validate_config_data(self, config_data: Dict[str, Any]) -> AppConfig:
+        """
+        Validate configuration file data as the application runs it.
+
+        Works on a copy, so config_data stays exactly what the file holds: the environment
+        overrides and watch_changes defaults are applied to the copy, every secret holding the
+        config API's placeholder is unset, and the result is validated.
+
+        Args:
+            config_data (Dict[str, Any]): Configuration as read from, or to be written to, the file
+
+        Returns:
+            AppConfig: The configuration the application runs with
+
+        Raises:
+            ValidationError: If the configuration is invalid
+        """
+        effective = copy.deepcopy(config_data)
+        self._apply_env_overrides(effective)
+        self._ensure_watch_changes_defaults(effective)
+        self._unset_placeholder_secrets(effective)
+        return AppConfig(**effective)
+
+    def _unset_placeholder_secrets(self, config_data: Dict[str, Any]) -> None:
+        """Sets every secret that holds the config API's placeholder to None, with a warning naming
+        it, so the placeholder is never used as a key, password or webhook URL."""
+        for container, key, name in secret_slots(config_data):
+            if is_placeholder(container[key]):
+                container[key] = None
+                self.logger.warning(
+                    f"{name} holds the web interface's {HIDDEN} placeholder instead of a value, so it is "
+                    f"unset; enter the real value again"
+                )
 
     def _load_config_file(self, config_path: str) -> Dict[str, Any]:
         """

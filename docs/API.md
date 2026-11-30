@@ -673,7 +673,7 @@ The web interface API provides configuration management and monitoring.
 {
   "jellyfin": {
     "server_url": "http://jellyfin:8096",
-    "api_key": "**HIDDEN**",
+    "api_key": "***HIDDEN***",
     // ...
   },
   "discord": {
@@ -684,6 +684,10 @@ The web interface API provides configuration management and monitoring.
   // ... full config
 }
 ```
+
+Every secret that is set (API keys, the TVDB subscriber PIN, Discord webhook URLs, the JWT secret, the web interface
+password and the SSL PFX password) comes back as `***HIDDEN***`. Sending that value back to `PUT /api/config` or
+`PUT /api/config/full` keeps the stored secret.
 
 #### PUT /api/config
 **Purpose:** Update single config value

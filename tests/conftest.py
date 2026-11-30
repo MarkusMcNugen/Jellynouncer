@@ -43,14 +43,16 @@ class FakeJellyfin:
 
 
 class FakeDiscord:
-    """Records each notification as (action, item name, changes) instead of sending it."""
+    """Records each notification as (action, item name, changes) instead of sending it, and reports it sent
+    through the webhook named by webhook_name."""
 
     def __init__(self):
         self.sent = []
+        self.webhook_name = "default"
 
     async def send_notification(self, item, action, changes=None, metadata=None):
         self.sent.append((action, item.name, changes))
-        return {"success": True, "webhook_url": None}
+        return {"success": True, "webhook_url": None, "webhook_name": self.webhook_name}
 
 
 @pytest.fixture

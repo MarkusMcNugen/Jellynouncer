@@ -407,24 +407,24 @@ class WebhookService:
             self.logger.debug(f"Could not retrieve last sync time: {e}")
             return None
 
-    async def _record_notification_stats(self, event_type: str, item_type: str = None, success: bool = True) -> None:
+    async def _record_notification_stats(self, event_type: str, item_type: Optional[str],
+                                         result: Dict[str, Any]) -> None:
         """
-        Record notification statistics to web database.
-        
+        Counts a notification in the web statistics. A failure to count is logged and does not fail the webhook.
+
         Args:
             event_type: Type of event (new, upgraded, deleted)
             item_type: Type of media item (Movie, Episode, etc.)
-            success: Whether the notification was successful
+            result: What DiscordNotifier.send_notification returned for the notification
         """
         if self.web_db is None:
-            return  # Stats tracking not available
-        
+            return
+
         try:
-            await self.web_db.record_notification_event(event_type, item_type, success)
-            self.logger.debug(f"Recorded {event_type} notification stats for {item_type or 'unknown'}")
+            await self.web_db.record_notification_event(event_type, item_type, bool(result.get("success")),
+                                                        result.get("webhook_name"))
         except Exception as e:
-            self.logger.debug(f"Failed to record notification stats: {e}")
-            # Don't fail the whole process just because stats recording failed
+            self.logger.warning(f"Failed to record notification stats: {e}")
 
     async def process_webhook(self, payload: WebhookPayload) -> Dict[str, Any]:
         """
@@ -510,6 +510,8 @@ class WebhookService:
             item_data = await self.jellyfin.get_item(payload.ItemId)
             if not item_data:
                 self.logger.warning(f"Could not fetch item data for {payload.ItemId}")
+                if self.web_db:
+                    await self.web_db.record_webhook_event("webhook_failed", payload.ItemType)
                 return {
                     "status": "error",
                     "action": "fetch_failed",
@@ -596,7 +598,7 @@ class WebhookService:
                         )
                     
                     # Record stats
-                    await self._record_notification_stats("upgraded", media_item.item_type, notification_result.get("success", False))
+                    await self._record_notification_stats("upgraded", media_item.item_type, notification_result)
                     
                     # Record webhook processed
                     if self.web_db:
@@ -672,7 +674,7 @@ class WebhookService:
                     )
                 
                 # Record stats
-                await self._record_notification_stats("new", media_item.item_type, notification_result.get("success", False))
+                await self._record_notification_stats("new", media_item.item_type, notification_result)
                 
                 # Record webhook processed
                 if self.web_db:
@@ -2038,6 +2040,8 @@ class WebhookService:
         # Get detailed item information from Jellyfin
         item_data = await self.jellyfin.get_item(payload.ItemId)
         if not item_data:
+            if self.web_db:
+                await self.web_db.record_webhook_event("webhook_failed", payload.ItemType)
             return {
                 "status": "error",
                 "action": "fetch_failed",
@@ -2105,8 +2109,10 @@ class WebhookService:
                     )
                 
                 # Record stats
-                await self._record_notification_stats("upgraded", media_item.item_type, notification_result.get("success", False))
-                
+                await self._record_notification_stats("upgraded", media_item.item_type, notification_result)
+                if self.web_db:
+                    await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
+
                 return {
                     "status": "success",
                     "action": "upgraded_item",
@@ -2119,6 +2125,9 @@ class WebhookService:
                 # Convert MediaItem to DatabaseItem before saving
                 db_item = DatabaseItem.from_media_item(media_item)
                 await self.db.save_item(db_item)
+                if self.web_db:
+                    await self.web_db.record_webhook_event("metadata_only", media_item.item_type)
+                    await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
                 return {
                     "status": "success",
                     "action": "metadata_updated",
@@ -2153,8 +2162,10 @@ class WebhookService:
                 )
             
             # Record stats
-            await self._record_notification_stats("new", media_item.item_type, notification_result.get("success", False))
-            
+            await self._record_notification_stats("new", media_item.item_type, notification_result)
+            if self.web_db:
+                await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
+
             return {
                 "status": "success",
                 "action": "new_item",
@@ -2215,7 +2226,7 @@ class WebhookService:
                 )
             
             # Record stats
-            await self._record_notification_stats("deleted", payload.ItemType, notification_result.get("success", False))
+            await self._record_notification_stats("deleted", payload.ItemType, notification_result)
             
             # Record webhook processed
             if self.web_db:

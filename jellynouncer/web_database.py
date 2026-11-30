@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, Iterator, Optional
 import logging
@@ -23,6 +23,64 @@ logger = logging.getLogger(__name__)
 
 # What the sessions table stores in place of a refresh token: its SHA-256 hex digest
 TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+# notification_stats holds one row per UTC hour, keyed by the hour formatted this way
+HOUR_BUCKET = "%Y-%m-%d %H:00"
+
+# The counter columns of a notification_stats row
+STAT_COUNTERS = (
+    "webhooks_received", "webhooks_processed", "webhooks_failed",
+    "notifications_sent", "notifications_failed", "notifications_queued",
+    "new_items", "upgraded_items", "deleted_items", "metadata_only_updates",
+    "renames_filtered", "deletes_filtered", "mass_renames_caught",
+    "movies", "series", "seasons", "episodes", "music",
+    "sent_to_default", "sent_to_movies", "sent_to_tv", "sent_to_music",
+    "library_scans",
+)
+
+# The counter each event recorded by record_webhook_event adds one to
+EVENT_COUNTERS = {
+    "webhook_received": "webhooks_received",
+    "webhook_processed": "webhooks_processed",
+    "webhook_failed": "webhooks_failed",
+    "notification_sent": "notifications_sent",
+    "notification_failed": "notifications_failed",
+    "notification_queued": "notifications_queued",
+    "new": "new_items",
+    "upgraded": "upgraded_items",
+    "deleted": "deleted_items",
+    "metadata_only": "metadata_only_updates",
+    "rename_filtered": "renames_filtered",
+    "delete_filtered": "deletes_filtered",
+    "mass_rename_filtered": "mass_renames_caught",
+    "library_scan": "library_scans",
+}
+
+# Webhooks with a routing counter of their own; a notification sent through any other webhook counts as default
+ROUTED_WEBHOOKS = {"movies": "sent_to_movies", "tv": "sent_to_tv", "music": "sent_to_music"}
+
+# Adds an event's counts to the row of its hour, creating the row for the hour's first event
+COUNT_EVENT_SQL = (
+    f"INSERT INTO notification_stats (hour_bucket, day_bucket, {', '.join(STAT_COUNTERS)}) "
+    f"VALUES (?, ?{', ?' * len(STAT_COUNTERS)}) ON CONFLICT(hour_bucket) DO UPDATE SET "
+    + ", ".join(f"{column} = {column} + excluded.{column}" for column in STAT_COUNTERS)
+)
+
+
+def content_counter(item_type: Optional[str]) -> Optional[str]:
+    """The content counter a Jellyfin item type is counted under, or None for a type without one."""
+    kind = (item_type or "").lower()
+    if "movie" in kind:
+        return "movies"
+    if "episode" in kind:
+        return "episodes"
+    if "series" in kind or "show" in kind:
+        return "series"
+    if "season" in kind:
+        return "seasons"
+    if "music" in kind or "audio" in kind:
+        return "music"
+    return None
 
 
 class WebDatabaseManager:
@@ -147,8 +205,8 @@ class WebDatabaseManager:
                 CREATE TABLE IF NOT EXISTS notification_stats (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    hour_bucket TEXT,      -- For hourly aggregation (YYYY-MM-DD HH:00)
-                    day_bucket TEXT,       -- For daily aggregation (YYYY-MM-DD)
+                    hour_bucket TEXT,      -- The UTC hour the row counts (YYYY-MM-DD HH:00)
+                    day_bucket TEXT,       -- The UTC day of that hour (YYYY-MM-DD)
                     
                     -- Webhook received stats
                     webhooks_received INTEGER DEFAULT 0,
@@ -192,13 +250,17 @@ class WebDatabaseManager:
             
             # Create indexes for efficient querying
             conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_notification_stats_hour 
-                ON notification_stats(hour_bucket)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_notification_stats_day 
+                CREATE INDEX IF NOT EXISTS idx_notification_stats_day
                 ON notification_stats(day_bucket)
             """)
+
+            # One row per hour. Where an hour has several rows the first holds its full counts, so the rest are
+            # removed.
+            conn.execute("DELETE FROM notification_stats WHERE id NOT IN "
+                         "(SELECT MIN(id) FROM notification_stats GROUP BY hour_bucket)")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_stats_hour_unique "
+                         "ON notification_stats(hour_bucket)")
+            conn.execute("DROP INDEX IF EXISTS idx_notification_stats_hour")
             
             # Notification history table for tracking individual notifications
             conn.execute("""
@@ -346,16 +408,15 @@ class WebDatabaseManager:
         logger.info(f"Security settings updated: auth_enabled={auth_enabled}, require_webhook_auth={require_webhook_auth}")
     
     async def get_notification_stats(self, hours: int = 24) -> Dict[str, Any]:
-        """Get notification statistics for the specified time period"""
-        from datetime import datetime, timedelta
-        
+        """Statistics for the last `hours` UTC hours, the current one included: one entry per hour, newest first,
+        each starting at its hour as an ISO 8601 time with offset, and totals over the same hours."""
         if not self.initialized:
             await self.initialize()
-        
-        # Calculate time boundary
-        cutoff_time = datetime.now() - timedelta(hours=hours)
-        cutoff_str = cutoff_time.strftime('%Y-%m-%d %H:00')
-        
+
+        current_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        hour_starts = [current_hour - timedelta(hours=back) for back in range(hours)]
+        window = (hour_starts[-1].strftime(HOUR_BUCKET), current_hour.strftime(HOUR_BUCKET))
+
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             
@@ -387,17 +448,14 @@ class WebDatabaseManager:
                     SUM(sent_to_music) as sent_music,
                     SUM(library_scans) as library_scans
                 FROM notification_stats
-                WHERE hour_bucket >= ?
+                WHERE hour_bucket BETWEEN ? AND ?
                 GROUP BY hour_bucket
-                ORDER BY hour_bucket DESC
-                LIMIT 24
-            """, (cutoff_str,))
+            """, window)
             
             # Create a dictionary of existing data
             existing_data = {}
             for row in cursor.fetchall():
                 existing_data[row["hour_bucket"]] = {
-                    "hour": row["hour_bucket"],
                     "webhooks_received": row["webhooks_received"] or 0,
                     "webhooks_processed": row["webhooks_processed"] or 0,
                     "webhooks_failed": row["webhooks_failed"] or 0,
@@ -423,19 +481,16 @@ class WebDatabaseManager:
                     "library_scans": row["library_scans"] or 0
                 }
             
-            # Create all 24 hour buckets with zero values for missing hours
+            # One entry per hour of the window; an hour without a row has all zero counts
             hourly_data = []
-            current_time = datetime.now()
-            for i in range(24):
-                hour_time = current_time - timedelta(hours=i)
-                hour_bucket = hour_time.strftime('%Y-%m-%d %H:00')
-                
+            for hour_start in hour_starts:
+                hour_bucket = hour_start.strftime(HOUR_BUCKET)
+
                 if hour_bucket in existing_data:
-                    hourly_data.append(existing_data[hour_bucket])
+                    hourly_data.append({"hour": hour_start.isoformat(), **existing_data[hour_bucket]})
                 else:
-                    # Add empty hour with all zeros
                     hourly_data.append({
-                        "hour": hour_bucket,
+                        "hour": hour_start.isoformat(),
                         "webhooks_received": 0,
                         "webhooks_processed": 0,
                         "webhooks_failed": 0,
@@ -489,8 +544,8 @@ class WebDatabaseManager:
                     SUM(sent_to_music) as total_sent_music,
                     SUM(library_scans) as total_library_scans
                 FROM notification_stats
-                WHERE hour_bucket >= ?
-            """, (cutoff_str,))
+                WHERE hour_bucket BETWEEN ? AND ?
+            """, window)
             
             totals_row = cursor.fetchone()
             totals = {
@@ -526,195 +581,45 @@ class WebDatabaseManager:
             "period_hours": hours
         }
     
-    async def record_webhook_event(self, event_type: str, item_type: str = None, **kwargs):
+    async def record_webhook_event(self, event_type: str, item_type: Optional[str] = None,
+                                   channel: Optional[str] = None):
         """
-        Record webhook and notification events for comprehensive statistics.
-        
+        Counts an event in the notification_stats row of the current UTC hour.
+
         Args:
-            event_type: Type of event (webhook_received, webhook_processed, notification_sent, etc.)
-            item_type: Media item type (Movie, Episode, etc.)
-            **kwargs: Additional event-specific data (channel, success, filtered_type, etc.)
+            event_type: A key of EVENT_COUNTERS; any other event is logged and not counted
+            item_type: Jellyfin item type. A webhook_received event also counts it under its content type, so
+                each item Jellyfin sends is counted once however many events it goes through.
+            channel: For notification_sent, the name of the webhook the notification went through
         """
-        from datetime import datetime
-        
+        if event_type not in EVENT_COUNTERS:
+            logger.warning(f"Statistics have no counter for event {event_type!r}")
+            return
         if not self.initialized:
             await self.initialize()
+
+        counts = dict.fromkeys(STAT_COUNTERS, 0)
+        counts[EVENT_COUNTERS[event_type]] = 1
+        if event_type == "notification_sent":
+            counts[ROUTED_WEBHOOKS.get(channel, "sent_to_default")] = 1
+        content = content_counter(item_type) if event_type == "webhook_received" else None
+        if content:
+            counts[content] = 1
         
-        now = datetime.now()
-        hour_bucket = now.strftime('%Y-%m-%d %H:00')
-        day_bucket = now.strftime('%Y-%m-%d')
-        
-        # Initialize update dictionary with time buckets
-        updates = {
-            "hour_bucket": hour_bucket,
-            "day_bucket": day_bucket
-        }
-        
-        # Handle different event types
-        if event_type == "webhook_received":
-            updates["webhooks_received"] = 1
-        elif event_type == "webhook_processed":
-            updates["webhooks_processed"] = 1
-        elif event_type == "webhook_failed":
-            updates["webhooks_failed"] = 1
-        elif event_type == "notification_sent":
-            updates["notifications_sent"] = 1
-            # Track channel routing
-            channel = kwargs.get("channel", "default")
-            if channel == "movies":
-                updates["sent_to_movies"] = 1
-            elif channel == "tv":
-                updates["sent_to_tv"] = 1
-            elif channel == "music":
-                updates["sent_to_music"] = 1
-            else:
-                updates["sent_to_default"] = 1
-        elif event_type == "notification_failed":
-            updates["notifications_failed"] = 1
-        elif event_type == "notification_queued":
-            updates["notifications_queued"] = 1
-        elif event_type == "new":
-            updates["new_items"] = 1
-        elif event_type == "upgraded":
-            updates["upgraded_items"] = 1
-        elif event_type == "deleted":
-            updates["deleted_items"] = 1
-        elif event_type == "metadata_only":
-            updates["metadata_only_updates"] = 1
-        elif event_type == "rename_filtered":
-            updates["renames_filtered"] = 1
-        elif event_type == "delete_filtered":
-            updates["deletes_filtered"] = 1
-        elif event_type == "mass_rename_filtered":
-            updates["mass_renames_caught"] = 1
-        elif event_type == "library_scan":
-            updates["library_scans"] = 1
-        
-        # Update content type counters
-        if item_type:
-            item_type_lower = item_type.lower()
-            if "movie" in item_type_lower:
-                updates["movies"] = 1
-            elif "episode" in item_type_lower:
-                updates["episodes"] = 1
-            elif "series" in item_type_lower or "show" in item_type_lower:
-                updates["series"] = 1  # Use series column instead of tv_shows
-            elif "season" in item_type_lower:
-                updates["seasons"] = 1
-            elif "music" in item_type_lower or "audio" in item_type_lower:
-                updates["music"] = 1
-        
-        # Insert or update the hourly bucket
+        now = datetime.now(timezone.utc)
         with self._connect() as conn:
-            # Try to update existing record first
-            cursor = conn.execute("""
-                UPDATE notification_stats
-                SET webhooks_received = webhooks_received + ?,
-                    webhooks_processed = webhooks_processed + ?,
-                    webhooks_failed = webhooks_failed + ?,
-                    notifications_sent = notifications_sent + ?,
-                    notifications_failed = notifications_failed + ?,
-                    notifications_queued = notifications_queued + ?,
-                    new_items = new_items + ?,
-                    upgraded_items = upgraded_items + ?,
-                    deleted_items = deleted_items + ?,
-                    metadata_only_updates = metadata_only_updates + ?,
-                    renames_filtered = renames_filtered + ?,
-                    deletes_filtered = deletes_filtered + ?,
-                    mass_renames_caught = mass_renames_caught + ?,
-                    movies = movies + ?,
-                    series = series + ?,  -- tv_shows column deprecated
-                    seasons = seasons + ?,
-                    episodes = episodes + ?,
-                    music = music + ?,
-                    sent_to_default = sent_to_default + ?,
-                    sent_to_movies = sent_to_movies + ?,
-                    sent_to_tv = sent_to_tv + ?,
-                    sent_to_music = sent_to_music + ?,
-                    library_scans = library_scans + ?
-                WHERE hour_bucket = ?
-            """, (
-                updates.get("webhooks_received", 0),
-                updates.get("webhooks_processed", 0),
-                updates.get("webhooks_failed", 0),
-                updates.get("notifications_sent", 0),
-                updates.get("notifications_failed", 0),
-                updates.get("notifications_queued", 0),
-                updates.get("new_items", 0),
-                updates.get("upgraded_items", 0),
-                updates.get("deleted_items", 0),
-                updates.get("metadata_only_updates", 0),
-                updates.get("renames_filtered", 0),
-                updates.get("deletes_filtered", 0),
-                updates.get("mass_renames_caught", 0),
-                updates.get("movies", 0),
-                updates.get("series", 0),
-                updates.get("seasons", 0),
-                updates.get("episodes", 0),
-                updates.get("music", 0),
-                updates.get("sent_to_default", 0),
-                updates.get("sent_to_movies", 0),
-                updates.get("sent_to_tv", 0),
-                updates.get("sent_to_music", 0),
-                updates.get("library_scans", 0),
-                hour_bucket
-            ))
-            
-            # If no rows were updated, insert a new record
-            if cursor.rowcount == 0:
-                conn.execute("""
-                    INSERT INTO notification_stats (
-                        hour_bucket, day_bucket, 
-                        webhooks_received, webhooks_processed, webhooks_failed,
-                        notifications_sent, notifications_failed, notifications_queued,
-                        new_items, upgraded_items, deleted_items, metadata_only_updates,
-                        renames_filtered, deletes_filtered, mass_renames_caught,
-                        movies, series, seasons, episodes, music,
-                        sent_to_default, sent_to_movies, sent_to_tv, sent_to_music,
-                        library_scans
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    hour_bucket, day_bucket,
-                    updates.get("webhooks_received", 0),
-                    updates.get("webhooks_processed", 0),
-                    updates.get("webhooks_failed", 0),
-                    updates.get("notifications_sent", 0),
-                    updates.get("notifications_failed", 0),
-                    updates.get("notifications_queued", 0),
-                    updates.get("new_items", 0),
-                    updates.get("upgraded_items", 0),
-                    updates.get("deleted_items", 0),
-                    updates.get("metadata_only_updates", 0),
-                    updates.get("renames_filtered", 0),
-                    updates.get("deletes_filtered", 0),
-                    updates.get("mass_renames_caught", 0),
-                    updates.get("movies", 0),
-                    updates.get("series", 0),  # Use series instead of tv_shows
-                    updates.get("seasons", 0),
-                    updates.get("episodes", 0),
-                    updates.get("music", 0),
-                    updates.get("sent_to_default", 0),
-                    updates.get("sent_to_movies", 0),
-                    updates.get("sent_to_tv", 0),
-                    updates.get("sent_to_music", 0),
-                    updates.get("library_scans", 0)
-                ))
-            
-            conn.commit()
+            conn.execute(COUNT_EVENT_SQL, (now.strftime(HOUR_BUCKET), now.strftime("%Y-%m-%d"),
+                                           *(counts[column] for column in STAT_COUNTERS)))
     
-    async def record_notification_event(self, event_type: str, item_type: str = None, success: bool = True):
-        """
-        Legacy method for backward compatibility.
-        Redirects to the new record_webhook_event method.
-        """
-        # Map old event types to new ones
+    async def record_notification_event(self, event_type: str, item_type: Optional[str] = None,
+                                        success: bool = True, webhook_name: Optional[str] = None):
+        """Counts a notification attempt, as sent under the webhook it went through or as failed, and for a new,
+        upgraded or deleted item counts that event too."""
         if success:
-            await self.record_webhook_event("notification_sent", item_type)
+            await self.record_webhook_event("notification_sent", item_type, channel=webhook_name)
         else:
             await self.record_webhook_event("notification_failed", item_type)
-        
-        # Also record the event type
-        if event_type in ["new", "upgraded", "deleted"]:
+        if event_type in ("new", "upgraded", "deleted"):
             await self.record_webhook_event(event_type, item_type)
     
     # ==================== API Key Management ====================
@@ -975,10 +880,6 @@ class WebDatabaseManager:
             conn.commit()
         
         logger.debug(f"Added notification to history: {item_name} ({event_type}) - Status: {status}")
-        
-        # Also update channel routing statistics if notification was sent successfully
-        if status == "sent" and discord_webhook:
-            await self._update_channel_routing_stats(discord_webhook, item_type)
     
     async def cleanup_old_notifications(self, days: int = 7):
         """Remove notification history older than specified days"""
@@ -1150,150 +1051,6 @@ class WebDatabaseManager:
             await self.initialize()
         with self._connect() as conn:
             return conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
-    
-    async def _update_channel_routing_stats(self, discord_webhook: str, item_type: str = None):
-        """Counts a sent notification under the webhook it was routed to: movies, tv, music, or default for any
-        other webhook name."""
-        from datetime import datetime, timezone
-
-        channel_field = None
-        if discord_webhook:
-            channel_field = {"movies": "sent_to_movies", "tv": "sent_to_tv", "music": "sent_to_music"}.get(
-                discord_webhook, "sent_to_default")
-        
-        if channel_field:
-            now = datetime.now(timezone.utc)
-            hour_bucket = now.strftime("%Y-%m-%d %H:00")  # Fixed format to match database
-            day_bucket = now.strftime("%Y-%m-%d")
-            
-            import aiosqlite
-            async with aiosqlite.connect(self.db_path) as db:
-                # One row per hour: create it only when the hour has none
-                await db.execute(
-                    "INSERT INTO notification_stats (hour_bucket, day_bucket) "
-                    "SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM notification_stats WHERE hour_bucket = ?)",
-                    (hour_bucket, day_bucket, hour_bucket)
-                )
-                
-                # Update the channel routing counter
-                await db.execute(
-                    f"UPDATE notification_stats SET {channel_field} = {channel_field} + 1 WHERE hour_bucket = ?",
-                    (hour_bucket,)
-                )
-                
-                # Also update content type counter
-                if item_type:
-                    if item_type.lower() == "movie":
-                        await db.execute(
-                            "UPDATE notification_stats SET movies = movies + 1 WHERE hour_bucket = ?",
-                            (hour_bucket,)
-                        )
-                    elif item_type.lower() == "series":
-                        await db.execute(
-                            "UPDATE notification_stats SET series = series + 1 WHERE hour_bucket = ?",
-                            (hour_bucket,)
-                        )
-                    elif item_type.lower() == "season":
-                        await db.execute(
-                            "UPDATE notification_stats SET seasons = seasons + 1 WHERE hour_bucket = ?",
-                            (hour_bucket,)
-                        )
-                    elif item_type.lower() == "episode":
-                        await db.execute(
-                            "UPDATE notification_stats SET episodes = episodes + 1 WHERE hour_bucket = ?",
-                            (hour_bucket,)
-                        )
-                    elif item_type.lower() == "music":
-                        await db.execute(
-                            "UPDATE notification_stats SET music = music + 1 WHERE hour_bucket = ?",
-                            (hour_bucket,)
-                        )
-                
-                await db.commit()
-                logger.debug(f"Updated channel routing stats: {channel_field} for {item_type}")
-    
-    async def update_notification_stats(self, stat_type: str, content_type: Optional[str] = None, count: int = 1):
-        """Update notification statistics for the current hour"""
-        from datetime import datetime, timezone
-        
-        now = datetime.now(timezone.utc)
-        hour_bucket = now.strftime("%Y-%m-%d %H:00")  # Fixed format to be consistent
-        day_bucket = now.strftime("%Y-%m-%d")
-        
-        import aiosqlite
-        async with aiosqlite.connect(self.db_path) as db:
-            # First, try to insert a new record for this hour
-            try:
-                await db.execute(
-                    """INSERT INTO notification_stats (hour_bucket, day_bucket) 
-                       VALUES (?, ?)""",
-                    (hour_bucket, day_bucket)
-                )
-            except:
-                # Record already exists for this hour, that's fine
-                pass
-            
-            # Update the appropriate counter
-            if stat_type == "sent":
-                await db.execute(
-                    "UPDATE notification_stats SET notifications_sent = notifications_sent + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            elif stat_type == "failed":
-                await db.execute(
-                    "UPDATE notification_stats SET notifications_failed = notifications_failed + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            elif stat_type == "new":
-                await db.execute(
-                    "UPDATE notification_stats SET new_items = new_items + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            elif stat_type == "upgraded":
-                await db.execute(
-                    "UPDATE notification_stats SET upgraded_items = upgraded_items + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            elif stat_type == "deleted":
-                await db.execute(
-                    "UPDATE notification_stats SET deleted_items = deleted_items + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            elif stat_type == "mass_rename":
-                await db.execute(
-                    "UPDATE notification_stats SET mass_renames_caught = mass_renames_caught + ? WHERE hour_bucket = ?",
-                    (count, hour_bucket)
-                )
-            
-            # Update content type counters if provided
-            if content_type:
-                if content_type.lower() == "movie":
-                    await db.execute(
-                        "UPDATE notification_stats SET movies = movies + ? WHERE hour_bucket = ?",
-                        (count, hour_bucket)
-                    )
-                elif content_type.lower() == "series":
-                    await db.execute(
-                        "UPDATE notification_stats SET series = series + ? WHERE hour_bucket = ?",
-                        (count, hour_bucket)
-                    )
-                elif content_type.lower() == "season":
-                    await db.execute(
-                        "UPDATE notification_stats SET seasons = seasons + ? WHERE hour_bucket = ?",
-                        (count, hour_bucket)
-                    )
-                elif content_type.lower() == "episode":
-                    await db.execute(
-                        "UPDATE notification_stats SET episodes = episodes + ? WHERE hour_bucket = ?",
-                        (count, hour_bucket)
-                    )
-                elif content_type.lower() == "music":
-                    await db.execute(
-                        "UPDATE notification_stats SET music = music + ? WHERE hour_bucket = ?",
-                        (count, hour_bucket)
-                    )
-            
-            await db.commit()
     
     async def save_jellyfin_stats(self, stats: Dict[str, Any]) -> None:
         """

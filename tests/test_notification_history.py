@@ -31,17 +31,6 @@ async def test_a_stored_webhook_url_is_removed_when_the_database_opens(tmp_path)
     assert notification["discord_webhook"] is None
 
 
-async def test_sent_notifications_are_counted_under_their_webhook_name(web_db):
-    for name in ("movies", "tv", "default", "movies"):
-        await web_db.add_notification_to_history(item_id=name, item_name=name, item_type="Movie",
-                                                 event_type="new", status="sent", discord_webhook=name)
-
-    with web_db._connect() as conn:
-        counts = conn.execute("SELECT SUM(sent_to_movies), SUM(sent_to_tv), SUM(sent_to_default) "
-                              "FROM notification_stats").fetchone()
-    assert counts == (2, 1, 1)
-
-
 async def test_a_local_time_row_is_converted_to_utc_when_the_database_opens(tmp_path):
     path = tmp_path / "web.db"
     earlier = WebDatabaseManager(path)

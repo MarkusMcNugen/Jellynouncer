@@ -1,4 +1,6 @@
 """WebhookService.process_webhook end to end, with real databases and stand-in Jellyfin and Discord clients."""
+import sqlite3
+
 from jellynouncer.database_models import DatabaseItem
 from jellynouncer.media_models import MediaItem
 from jellynouncer.webhook_models import WebhookPayload
@@ -59,3 +61,42 @@ async def test_delete_then_add_with_different_content_is_processed(service):
     assert deleted["action"] == "deletion_queued", deleted
     assert result["status"] == "success", result
     assert "Enemy_Movie" not in service.pending_deletions
+
+
+def stats_row(service):
+    with service.web_db._connect() as conn:
+        conn.row_factory = sqlite3.Row
+        [row] = conn.execute("SELECT * FROM notification_stats").fetchall()
+    return row
+
+
+async def test_an_announced_item_is_counted_once_in_the_statistics(service):
+    service.discord.webhook_name = "movies"
+    service.jellyfin.add(MediaItem(item_id="f1", name="Fargo", item_type="Movie", video_height=2160))
+
+    result = await service.process_webhook(payload("f1", "Fargo", "ItemAdded"))
+
+    row = stats_row(service)
+    assert result["action"] == "new_item", result
+    assert (row["webhooks_received"], row["webhooks_processed"], row["notifications_sent"], row["new_items"]) == (
+        1, 1, 1, 1)
+    assert (row["movies"], row["sent_to_movies"], row["sent_to_default"]) == (1, 1, 0)
+
+
+async def test_an_added_item_without_changes_is_counted_as_a_metadata_update(service):
+    await store(service, "g1", "Gattaca", 2160)
+    service.jellyfin.add(MediaItem(item_id="g1", name="Gattaca", item_type="Movie", video_height=2160))
+
+    result = await service.process_webhook(payload("g1", "Gattaca", "ItemAdded"))
+
+    row = stats_row(service)
+    assert result["action"] == "metadata_updated", result
+    assert (row["webhooks_received"], row["webhooks_processed"], row["metadata_only_updates"]) == (1, 1, 1)
+
+
+async def test_an_added_item_jellyfin_cannot_return_is_counted_as_failed(service):
+    result = await service.process_webhook(payload("h1", "Hereditary", "ItemAdded"))
+
+    row = stats_row(service)
+    assert result["action"] == "fetch_failed", result
+    assert (row["webhooks_received"], row["webhooks_processed"], row["webhooks_failed"]) == (1, 0, 1)

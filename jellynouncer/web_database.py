@@ -229,9 +229,19 @@ class WebDatabaseManager:
             """)
             
             conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_notification_history_item 
+                CREATE INDEX IF NOT EXISTS idx_notification_history_item
                 ON notification_history(item_id)
             """)
+
+            # History timestamps are UTC with an offset; a row in the server's local time without one is converted
+            for row_id, stamp in conn.execute("SELECT id, timestamp FROM notification_history").fetchall():
+                try:
+                    recorded = datetime.fromisoformat(stamp)
+                except (TypeError, ValueError):
+                    continue
+                if recorded.tzinfo is None:
+                    conn.execute("UPDATE notification_history SET timestamp = ? WHERE id = ?",
+                                 (recorded.astimezone(timezone.utc).isoformat(), row_id))
             
             # Add new columns to existing table if they don't exist (migration)
             cursor = conn.execute("PRAGMA table_info(notification_stats)")
@@ -869,8 +879,8 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        # Calculate cutoff time (default 4 hours), as text in the layout history timestamps are stored in
-        cutoff_time = (datetime.now() - timedelta(hours=hours)).isoformat(" ")
+        # Calculate cutoff time (default 4 hours), as UTC text in the layout history timestamps are stored in
+        cutoff_time = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         
         with self._connect() as conn:
             conn.row_factory = sqlite3.Row
@@ -957,7 +967,7 @@ class WebDatabaseManager:
                  status, error_message, processing_time_ms, metadata, timestamp)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (item_id, item_name, item_type, event_type, discord_webhook,
-                  status, error_message, processing_time_ms, metadata_json, datetime.now().isoformat(" ")))
+                  status, error_message, processing_time_ms, metadata_json, datetime.now(timezone.utc).isoformat()))
             
             conn.commit()
         
@@ -974,7 +984,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        cutoff_time = (datetime.now() - timedelta(days=days)).isoformat(" ")
+        cutoff_time = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         
         with self._connect() as conn:
             cursor = conn.execute("""

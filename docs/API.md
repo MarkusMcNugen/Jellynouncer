@@ -1,1434 +1,258 @@
-# 🔌 Jellynouncer API Documentation
+# Jellynouncer API reference
 
-<div align="center">
+Jellynouncer runs two HTTP services:
 
-![API Version](https://img.shields.io/badge/API_Version-2.0-blue)
-![REST](https://img.shields.io/badge/Type-REST-green)
-![WebSocket](https://img.shields.io/badge/WebSocket-Supported-orange)
-![JWT Auth](https://img.shields.io/badge/Auth-JWT-red)
+| Service | Port | Used by |
+|---|---|---|
+| Webhook service | 1984, HTTP | Jellyfin's Webhook plugin, health checks, scripts |
+| Web interface | 1985 over HTTP, or 9000 over HTTPS once HTTPS is configured | the browser interface and scripts |
 
-**Complete API documentation for Jellynouncer webhook and web services**
-
-[Quick Start](#-quick-start) • [Authentication](#-authentication) • [Webhook API](#-webhook-api) • [Web API](#-web-api) • [WebSocket](#-websocket-api) • [Integration](#-integration-guides)
-
-</div>
-
----
-
-## 📚 Table of Contents
-
-- [🚀 Quick Start](#-quick-start)
-- [🔐 Authentication](#-authentication)
-  - [JWT Authentication](#jwt-authentication)
-  - [Webhook Authentication](#webhook-authentication)
-  - [Configuring Jellyfin Plugin](#configuring-jellyfin-plugin)
-- [🔒 SSL/TLS Security](#-ssltls-security)
-- [📡 Webhook API (Port 1984)](#-webhook-api-port-1984)
-- [🌐 Web API (Port 1985)](#-web-api-port-1985)
-- [🔄 WebSocket API](#-websocket-api)
-- [📊 Response Formats](#-response-formats)
-- [🔧 Integration Guides](#-integration-guides)
-- [📝 Examples](#-examples)
-- [⚠️ Error Handling](#️-error-handling)
-- [📈 Rate Limiting](#-rate-limiting)
-
----
-
-## 🚀 Quick Start
-
-### Base URLs
-
-```
-Webhook Service: http://localhost:1984
-Web Interface:   http://localhost:1985
-HTTPS (if SSL):  https://localhost:9000
-```
-
-### Basic Request Example
-
-```bash
-# Test webhook endpoint (no auth)
-curl -X POST "http://localhost:1984/test-webhook?webhook_name=default"
-
-# Get health status
-curl http://localhost:1984/health
-
-# Web API with JWT token
-curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
-     http://localhost:1985/api/overview
-```
-
----
-
-## 🔐 Authentication
-
-### JWT Authentication
-
-The web interface uses JWT (JSON Web Tokens) for authentication; the webhook endpoint uses webhook API keys (see
-Webhook Authentication).
-
-#### Token Types
-
-| Type | Expiration | Purpose | Usage |
-|------|------------|---------|-------|
-| **Access Token** | 30 minutes | API requests | Bearer token in Authorization header |
-| **Refresh Token** | 7 days | Get new access tokens | Used at `/api/auth/refresh` endpoint |
-
-#### Authentication Flow
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant API
-    participant Database
-    
-    Client->>API: POST /api/auth/login
-    API->>Database: Verify credentials
-    Database-->>API: User valid
-    API-->>Client: Access + Refresh tokens
-    
-    Note over Client,API: Subsequent requests
-    Client->>API: GET /api/config [Bearer token]
-    API-->>Client: Protected resource
-    
-    Note over Client,API: Token expired (30 min)
-    Client->>API: POST /api/auth/refresh
-    API-->>Client: New access token
-```
-
-#### Login Request
-
-```http
-POST /api/auth/login
-Content-Type: application/json
-
-{
-  "username": "admin",
-  "password": "your_password"
-}
-```
-
-**Response:**
-```json
-{
-  "access_token": "eyJhbGciOiJIUzI1NiIs...",
-  "refresh_token": "eyJhbGciOiJIUzI1NiIs...",
-  "token_type": "bearer",
-  "user": {
-    "user_id": 1,
-    "username": "admin",
-    "email": "admin@example.com"
-  }
-}
-```
-
-#### Using Tokens
-
-```http
-GET /api/config
-Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
-```
-
-#### Refresh Token
-
-```http
-POST /api/auth/refresh
-Content-Type: application/json
-
-{
-  "refresh_token": "eyJhbGciOiJIUzI1NiIs..."
-}
-```
-
-### Webhook Authentication
-
-The webhook endpoint (`/webhook`) can optionally require authentication for enhanced security.
-
-#### Enabling Webhook Authentication
-
-1. **Via Web Interface:**
-   - Navigate to Settings → Security
-   - Enable "Require Webhook Authentication"
-   - Create a webhook API key in the list below it
-
-2. **Via API:**
-   ```http
-   PUT /api/auth/settings?auth_enabled=true&require_webhook_auth=true
-   Authorization: Bearer YOUR_ADMIN_TOKEN
-   ```
-
-#### Authentication
-
-With webhook authentication on, every webhook sends a webhook API key:
-
-- Format: `Authorization: ApiKey wh_xxxxx...`
-- Keys do not expire, are revoked one at a time, and record their usage
-- Sign-in tokens (`Authorization: Bearer ...`) are not accepted, and a request without a valid key gets a 401
-
-### Configuring Jellyfin Plugin
-
-To configure the Jellyfin webhook plugin to authenticate with Jellynouncer:
-
-#### Step 1: Install Webhook Plugin
-
-1. In Jellyfin Dashboard → Plugins → Catalog
-2. Search for "Webhook" 
-3. Install the official Jellyfin Webhook plugin
-
-#### Step 2: Configure Authentication Headers
-
-1. Navigate to Dashboard → Plugins → Webhook → Settings
-2. Add a new webhook destination:
-   - **Webhook URL:** `http://your-jellynouncer:1984/webhook`
-   - **Webhook Name:** `Jellynouncer`
-
-3. Add custom request headers:
-   
-   | Header Key | Header Value |
-   |------------|--------------|
-   | `Authorization` | `ApiKey YOUR_API_KEY_HERE` |
-   | `Content-Type` | `application/json` |
-
-#### Step 3: Select Notification Types
-
-Enable the events you want to notify on:
-- ✅ Item Added
-- ✅ Item Updated  
-- ✅ Item Deleted
-- ✅ Library Scan Started/Completed
-- ✅ User actions (optional)
-
-#### Step 4: Template Configuration (Optional)
-
-The Jellyfin webhook plugin supports Handlebars templates. For Jellynouncer, use the default template or minimal JSON:
-
-```json
-{
-  "Event": "{{EventType}}",
-  "Item": {{Item}},
-  "User": {{User}},
-  "Server": {{Server}}
-}
-```
-
-#### Getting Authentication Credentials
-
-**In the web interface**
-1. Login to Jellynouncer web interface
-2. Navigate to Configuration → Web Interface
-3. Enable "Require Webhook Authentication"
-4. Click "Generate New API Key"
-5. Save the key securely - it won't be shown again
-6. Use in Jellyfin: `Authorization: ApiKey wh_xxxxx...`
-
-**Through the API**
-```bash
-# Generate API Key
-curl -X POST http://localhost:1985/api/webhook-keys \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Jellyfin Server","description":"Main Jellyfin webhook"}'
-
-# Response includes the API key (only shown once)
-{
-  "success": true,
-  "key": "wh_KL3mx9Aa7Bc4Def5Ghi6Jkl8Mno9Pqr2Stu3Vwx",
-  "id": 1,
-  "name": "Jellyfin Server"
-}
-```
-
----
-
-## 🔒 SSL/TLS Security
-
-Both services support SSL/TLS for secure communication.
-
-### SSL Configuration
-
-```json
-{
-  "ssl": {
-    "enabled": true,
-    "cert_type": "pem",  // or "pfx"
-    "cert_path": "/app/certs/cert.pem",
-    "key_path": "/app/certs/key.pem",
-    "port": 9000,
-    "force_https": true,
-    "hsts_enabled": true
-  }
-}
-```
-
-### Certificate Formats
-
-#### PEM Format
-```bash
-# Separate certificate and key files
-cert_path: /app/certs/cert.pem
-key_path: /app/certs/key.pem
-chain_path: /app/certs/chain.pem  # Optional
-```
-
-#### PFX/PKCS12 Format
-```bash
-# Combined certificate bundle
-cert_path: /app/certs/certificate.pfx
-pfx_password: "certificate_password"  # Optional
-```
-
-### HTTPS Endpoints
-
-When SSL is enabled:
-- Webhook: `https://localhost:9000/webhook`
-- Web API: `https://localhost:9000/api/*`
-
-### Security Headers
-
-With SSL enabled, the following headers are set:
-- `Strict-Transport-Security`: HSTS header if enabled
-- `X-Content-Type-Options`: nosniff
-- `X-Frame-Options`: DENY
-- `X-XSS-Protection`: 1; mode=block
-
----
-
-## 📡 Webhook API (Port 1984)
-
-The webhook service receives notifications from Jellyfin and processes them.
-
-### Core Endpoints
-
-#### POST /webhook
-**Purpose:** Receive webhook notifications from Jellyfin
-
-**Authentication:** Optional (configurable)
-
-**Headers:**
-```http
-Authorization: Bearer YOUR_TOKEN  # If auth enabled
-Content-Type: application/json
-```
-
-**Request Body:**
-```json
-{
-  "Event": "ItemAdded",
-  "Item": {
-    "Id": "abc123",
-    "Name": "Movie Title",
-    "Type": "Movie",
-    "Path": "/media/movies/movie.mkv",
-    "Overview": "Movie description...",
-    "ProductionYear": 2024,
-    // ... extensive item metadata
-  },
-  "User": {
-    "Id": "user123",
-    "Name": "username"
-  },
-  "Server": {
-    "Id": "server123",
-    "Name": "Jellyfin Server"
-  }
-}
-```
-
-**Response:**
-```json
-{
-  "status": "success",
-  "message": "Webhook processed",
-  "item_id": "abc123",
-  "action": "notification_sent"
-}
-```
-
-#### GET /health
-**Purpose:** Service health check
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "service": "Jellynouncer Webhook Service",
-  "version": "2.0.0",
-  "uptime_seconds": 3600,
-  "timestamp": "2024-01-01T12:00:00Z"
-}
-```
-
-#### GET /stats
-**Purpose:** Service statistics
-
-**Response:**
-```json
-{
-  "webhooks_received": 150,
-  "notifications_sent": 145,
-  "notifications_failed": 5,
-  "items_tracked": 5000,
-  "discord_queue": 0,
-  "database_size_mb": 42.5,
-  "uptime_seconds": 86400
-}
-```
-
-#### POST /test-webhook
-**Purpose:** Send test notification
-
-**Query Parameters:**
-- `webhook_name`: Which webhook to test (default, movies, tv, music)
-
-**Response:**
-```json
-{
-  "status": "success",
-  "webhook": "movies",
-  "message": "Test notification sent"
-}
-```
-
-#### POST /sync
-**Purpose:** Trigger manual library sync
-
-**Authentication:** Required if enabled
-
-**Query Parameters:**
-- `library_id`: Optional specific library to sync
-
-**Response:**
-```json
-{
-  "status": "started",
-  "total_items": 5000,
-  "sync_id": "sync_123",
-  "estimated_time_seconds": 300
-}
-```
-
-#### GET /sync/status
-**Purpose:** Get sync operation status
-
-**Response:**
-```json
-{
-  "active_sync": true,
-  "sync_id": "sync_123",
-  "progress": 2500,
-  "total": 5000,
-  "percent_complete": 50,
-  "items_processed": {
-    "new": 10,
-    "updated": 5,
-    "deleted": 2
-  }
-}
-```
-
-#### GET /validate-templates
-**Purpose:** Validate Jinja2 templates
-
-**Response:**
-```json
-{
-  "valid": true,
-  "templates": {
-    "new_item.j2": "valid",
-    "upgraded_item.j2": "valid",
-    "deleted_item.j2": "valid"
-  },
-  "errors": []
-}
-```
-
----
-
-## 🌐 Web API (Port 1985)
-
-The web interface API provides configuration management and monitoring.
-
-### Authentication Endpoints
-
-#### POST /api/auth/login
-**Purpose:** User login
-
-**Request:**
-```json
-{
-  "username": "admin",
-  "password": "password"
-}
-```
-
-**Response:**
-```json
-{
-  "access_token": "eyJ...",
-  "refresh_token": "eyJ...",
-  "token_type": "bearer",
-  "user": {
-    "user_id": 1,
-    "username": "admin",
-    "email": "admin@example.com"
-  }
-}
-```
-
-#### POST /api/auth/refresh
-**Purpose:** Refresh access token
-
-**Request:**
-```json
-{
-  "refresh_token": "eyJ..."
-}
-```
-
-**Response:**
-```json
-{
-  "access_token": "eyJ...",
-  "refresh_token": "eyJ...",
-  "token_type": "Bearer",
-  "expires_in": 1800
-}
-```
-
-A refresh token works once: the one sent stops working, and the response carries its replacement.
-
-#### POST /api/auth/logout
-**Purpose:** End a session; its refresh token stops working
-
-**Request:**
-```json
-{
-  "refresh_token": "eyJ..."
-}
-```
-
-**Response:**
-```json
-{
-  "message": "Signed out"
-}
-```
-
-#### GET /api/auth/status
-**Purpose:** Check auth requirements
-
-**Response:**
-```json
-{
-  "auth_enabled": false,
-  "require_webhook_auth": false,
-  "has_admin": true
-}
-```
-
-#### POST /api/auth/setup
-**Purpose:** Create the first account and turn authentication on; refused once any account exists
-
-**Request:**
-```json
-{
-  "username": "admin",
-  "password": "secure_password",
-  "email": "admin@example.com"
-}
-```
-
-**Response:**
-```json
-{
-  "message": "Authentication configured successfully",
-  "access_token": "eyJ...",
-  "refresh_token": "eyJ...",
-  "token_type": "Bearer",
-  "expires_in": 1800
-}
-```
-
-#### PUT /api/auth/settings
-**Purpose:** Update auth settings
-
-**Authentication:** Required
-
-**Request:** query parameters
-
-```http
-PUT /api/auth/settings?auth_enabled=true&require_webhook_auth=true
-```
-
-#### PUT /api/auth/password
-**Purpose:** Change user password
-
-**Authentication:** Required
-
-**Request:**
-```json
-{
-  "current_password": "old_password",
-  "new_password": "new_secure_password"
-}
-```
-
-**Response:** a new token pair for this session, as from `POST /api/auth/refresh`. Every other session of the
-account ends, and their refresh tokens stop working.
-
-### Webhook API Key Management
-
-#### GET /api/webhook-keys
-**Purpose:** List all webhook API keys
-
-**Authentication:** Required if enabled
-
-**Response:**
-```json
-{
-  "keys": [
-    {
-      "id": 1,
-      "name": "Jellyfin Server",
-      "description": "Main Jellyfin webhook",
-      "created_at": "2024-01-01T12:00:00Z",
-      "last_used": "2024-01-15T14:30:00Z",
-      "usage_count": 150,
-      "last_ip": "192.168.1.100"
-    }
-  ]
-}
-```
-
-#### POST /api/webhook-keys
-**Purpose:** Generate new API key
-
-**Authentication:** Required if enabled
-
-**Request:**
-```json
-{
-  "name": "Jellyfin Server",
-  "description": "Main Jellyfin instance webhook"
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "key": "wh_KL3mx9Aa7Bc4Def5Ghi6Jkl8Mno9Pqr2Stu3Vwx",
-  "id": 1,
-  "name": "Jellyfin Server",
-  "message": "API key created successfully. Save this key securely - it cannot be viewed again."
-}
-```
-
-**Important:** The actual API key is only returned once during creation. Store it securely.
-
-#### DELETE /api/webhook-keys/{key_id}
-**Purpose:** Revoke an API key
-
-**Authentication:** Required if enabled
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "API key revoked successfully"
-}
-```
-
-### Configuration Endpoints
-
-#### GET /api/config
-**Purpose:** Get current configuration
-
-**Authentication:** Optional
-
-**Response:**
-```json
-{
-  "jellyfin": {
-    "server_url": "http://jellyfin:8096",
-    "api_key": "***HIDDEN***",
-    // ...
-  },
-  "discord": {
-    "webhooks": {
-      // ...
-    }
-  },
-  // ... full config
-}
-```
-
-Every secret that is set (API keys, the TVDB subscriber PIN, Discord webhook URLs, the JWT secret, the web interface
-password and the SSL PFX password) comes back as `***HIDDEN***`. Sending that value back to `PUT /api/config` or
-`PUT /api/config/full` keeps the stored secret.
-
-#### PUT /api/config
-**Purpose:** Update single config value
-
-**Authentication:** Required if enabled
-
-**Request:**
-```json
-{
-  "section": "jellyfin",
-  "key": "server_url",
-  "value": "http://new-server:8096"
-}
-```
-
-#### PUT /api/config/full
-**Purpose:** Update entire configuration
-
-**Authentication:** Required if enabled
-
-**Request:**
-```json
-{
-  "jellyfin": { /* ... */ },
-  "discord": { /* ... */ },
-  // ... complete config
-}
-```
-
-### Overview & Statistics
-
-#### GET /api/overview
-**Purpose:** Dashboard statistics
-
-**Response:**
-```json
-{
-  "service_status": {
-    "webhook_service": "running",
-    "web_service": "running",
-    "uptime": 86400
-  },
-  "jellyfin_stats": {
-    "server_name": "My Jellyfin",
-    "version": "10.8.0",
-    "total_items": 5000,
-    "libraries": [
-      {
-        "name": "Movies",
-        "item_count": 1500
-      }
-    ]
-  },
-  "discord_stats": {
-    "webhooks_configured": 4,
-    "webhooks_enabled": 3,
-    "notifications_sent_today": 25
-  },
-  "database_stats": {
-    "total_items": 5000,
-    "database_size_mb": 42.5,
-    "last_sync": "2024-01-01T12:00:00Z"
-  }
-}
-```
-
-#### GET /api/health
-**Purpose:** Health check
-
-**Response:**
-```json
-{
-  "status": "healthy",
-  "timestamp": "2024-01-01T12:00:00Z",
-  "service": "Jellynouncer Web Interface",
-  "webhook_service": "online"
-}
-```
-
-`webhook_service` is `online` when the webhook service on the same host answers its health check, `offline` when
-it cannot be reached or reports a problem, and `unknown` until the configuration has loaded.
-
-### Template Management
-
-#### GET /api/templates
-**Purpose:** List available templates
-
-**Response:**
-```json
-{
-  "templates": [
-    {
-      "name": "new_item.j2",
-      "path": "/app/templates/new_item.j2",
-      "size": 2048,
-      "modified": "2024-01-01T12:00:00Z"
-    }
-  ]
-}
-```
-
-#### GET /api/templates/{template_name}
-**Purpose:** Get template content
-
-**Response:**
-```json
-{
-  "name": "new_item.j2",
-  "content": "{{ template_content }}",
-  "syntax": "jinja2"
-}
-```
-
-#### PUT /api/templates/{template_name}
-**Purpose:** Update template
-
-**Authentication:** Required
-
-**Request:**
-```json
-{
-  "content": "{{ updated_template }}"
-}
-```
-
-#### POST /api/templates/{template_name}/restore
-**Purpose:** Restore default template
-
-**Authentication:** Required
-
-### Log Management
-
-#### GET /api/logs
-**Purpose:** Retrieve logs
-
-**Query Parameters:**
-- `service`: webhook or web
-- `lines`: Number of lines (max 1000)
-- `level`: Filter by level (DEBUG, INFO, WARNING, ERROR)
-- `search`: Search text
-
-**Response:**
-```json
-{
-  "logs": [
-    {
-      "timestamp": "2024-01-01T12:00:00Z",
-      "level": "INFO",
-      "component": "webhook",
-      "message": "Webhook received"
-    }
-  ]
-}
-```
-
-#### POST /api/logs/client
-**Purpose:** Send client-side logs
-
-**Request:**
-```json
-{
-  "logs": [
-    {
-      "timestamp": "2024-01-01T12:00:00Z",
-      "level": "error",
-      "message": "Client error",
-      "url": "/config",
-      "metadata": {}
-    }
-  ],
-  "sessionId": "session_123",
-  "userAgent": "Mozilla/5.0..."
-}
-```
-
-### Testing Endpoints
-
-#### POST /api/test/jellyfin
-**Purpose:** Test Jellyfin connection
-
-**Request:**
-```json
-{
-  "server_url": "http://jellyfin:8096",
-  "api_key": "test_key",
-  "user_id": "test_user"
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Connection successful",
-  "server_name": "My Jellyfin",
-  "version": "10.8.0"
-}
-```
-
-#### POST /api/test/discord/{webhook_name}
-**Purpose:** Test Discord webhook
-
-**Request:**
-```json
-{
-  "url": "https://discord.com/api/webhooks/..."
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Test message sent"
-}
-```
-
----
-
-## 🔄 WebSocket API
-
-Real-time updates via WebSocket connection.
-
-### Connection
-
-```javascript
-const ws = new WebSocket('ws://localhost:1985/ws');
-
-ws.onopen = () => {
-  // Authenticate
-  ws.send(JSON.stringify({
-    type: 'auth',
-    token: 'Bearer eyJ...'
-  }));
-};
-```
-
-### Message Types
-
-#### Server → Client
-
-```json
-// Webhook received
-{
-  "type": "webhook_received",
-  "data": {
-    "item_id": "abc123",
-    "item_name": "Movie Title",
-    "event": "ItemAdded"
-  }
-}
-
-// Notification sent
-{
-  "type": "notification_sent",
-  "data": {
-    "webhook": "movies",
-    "items_count": 1
-  }
-}
-
-// Sync progress
-{
-  "type": "sync_progress",
-  "data": {
-    "progress": 50,
-    "total": 100,
-    "current_item": "Movie Title"
-  }
-}
-
-// Config updated
-{
-  "type": "config_updated",
-  "data": {
-    "section": "discord",
-    "key": "webhooks"
-  }
-}
-```
-
-#### Client → Server
-
-```json
-// Subscribe to events
-{
-  "type": "subscribe",
-  "events": ["webhook_received", "notification_sent"]
-}
-
-// Request sync
-{
-  "type": "request_sync",
-  "library_id": "optional_library_id"
-}
-
-// Ping/keepalive
-{
-  "type": "ping"
-}
-```
-
----
-
-## 📊 Response Formats
-
-### Success Response
-
-```json
-{
-  "status": "success",
-  "data": { /* Response data */ },
-  "message": "Operation completed"
-}
-```
-
-### Error Response
-
-```json
-{
-  "status": "error",
-  "error": {
-    "code": "VALIDATION_ERROR",
-    "message": "Invalid input",
-    "details": [
-      {
-        "field": "server_url",
-        "message": "Must be a valid URL"
-      }
-    ]
-  },
-  "timestamp": "2024-01-01T12:00:00Z"
-}
-```
-
-### Pagination
-
-```json
-{
-  "data": [ /* Items */ ],
-  "pagination": {
-    "page": 1,
-    "per_page": 50,
-    "total": 500,
-    "total_pages": 10
-  }
-}
-```
-
----
-
-## 🔧 Integration Guides
-
-### Python Client Example
-
-```python
-import requests
-import json
-
-class JellynouncerClient:
-    def __init__(self, base_url="http://localhost:1985", username=None, password=None):
-        self.base_url = base_url
-        self.token = None
-        if username and password:
-            self.login(username, password)
-    
-    def login(self, username, password):
-        """Authenticate and store token"""
-        response = requests.post(
-            f"{self.base_url}/api/auth/login",
-            json={"username": username, "password": password}
-        )
-        if response.status_code == 200:
-            data = response.json()
-            self.token = data["access_token"]
-            return True
-        return False
-    
-    def get_config(self):
-        """Get current configuration"""
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        response = requests.get(f"{self.base_url}/api/config", headers=headers)
-        return response.json()
-    
-    def send_test_webhook(self, webhook_name="default"):
-        """Send test notification"""
-        response = requests.post(
-            f"http://localhost:1984/test-webhook",
-            params={"webhook_name": webhook_name}
-        )
-        return response.json()
-
-# Usage
-client = JellynouncerClient(username="admin", password="password")
-config = client.get_config()
-print(config)
-```
-
-### JavaScript/Node.js Client
-
-```javascript
-class JellynouncerClient {
-  constructor(baseUrl = 'http://localhost:1985') {
-    this.baseUrl = baseUrl;
-    this.token = null;
-  }
-
-  async login(username, password) {
-    const response = await fetch(`${this.baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password })
-    });
-    
-    if (response.ok) {
-      const data = await response.json();
-      this.token = data.access_token;
-      return true;
-    }
-    return false;
-  }
-
-  async getConfig() {
-    const headers = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-    
-    const response = await fetch(`${this.baseUrl}/api/config`, { headers });
-    return response.json();
-  }
-
-  async sendTestWebhook(webhookName = 'default') {
-    const response = await fetch(
-      `http://localhost:1984/test-webhook?webhook_name=${webhookName}`,
-      { method: 'POST' }
-    );
-    return response.json();
-  }
-}
-
-// Usage
-const client = new JellynouncerClient();
-await client.login('admin', 'password');
-const config = await client.getConfig();
-console.log(config);
-```
-
-### cURL Examples
-
-```bash
-# Login
-TOKEN=$(curl -s -X POST http://localhost:1985/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"password"}' \
-  | jq -r '.access_token')
-
-# Get config with auth
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:1985/api/config
-
-# Send webhook (with optional auth)
-curl -X POST http://localhost:1984/webhook \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{
-    "Event": "ItemAdded",
-    "Item": {
-      "Id": "123",
-      "Name": "Test Movie",
-      "Type": "Movie"
-    }
-  }'
-
-# Test Discord webhook
-curl -X POST "http://localhost:1984/test-webhook?webhook_name=movies"
-
-# Get logs
-curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:1985/api/logs?lines=100&level=ERROR"
-```
-
----
-
-## 📝 Examples
-
-### Complete Webhook Payload
+Request and response bodies are JSON unless an endpoint says otherwise. An error answers with its status code and a body of the form `{"detail": "..."}`; a request body that fails validation answers 422 with `detail` as a list of `{"loc", "msg", "type"}` objects.
 
 <details>
-<summary><b>View Full ItemAdded Webhook Payload</b></summary>
+<summary><b>Contents</b></summary>
 
-```json
-{
-  "Event": "ItemAdded",
-  "Timestamp": "2024-01-01T12:00:00Z",
-  "Server": {
-    "Id": "server123",
-    "Name": "My Jellyfin Server",
-    "Version": "10.8.0"
-  },
-  "User": {
-    "Id": "user123",
-    "Name": "admin",
-    "IsAdministrator": true
-  },
-  "Item": {
-    "Id": "abc123def456",
-    "Name": "The Matrix",
-    "OriginalTitle": "The Matrix",
-    "ServerId": "server123",
-    "Type": "Movie",
-    "RunTimeTicks": 136000000000,
-    "ProductionYear": 1999,
-    "IndexNumber": null,
-    "ParentIndexNumber": null,
-    "PremiereDate": "1999-03-31T00:00:00Z",
-    "CriticRating": 87,
-    "CommunityRating": 8.7,
-    "Overview": "A computer hacker learns about the true nature of reality...",
-    "Taglines": ["Welcome to the Real World"],
-    "Genres": ["Action", "Science Fiction"],
-    "Studios": [
-      {
-        "Name": "Warner Bros.",
-        "Id": "studio123"
-      }
-    ],
-    "ProviderIds": {
-      "Tmdb": "603",
-      "Imdb": "tt0133093"
-    },
-    "Path": "/media/movies/The Matrix (1999)/The Matrix.mkv",
-    "OfficialRating": "R",
-    "Width": 1920,
-    "Height": 1080,
-    "Video3DFormat": null,
-    "MediaStreams": [
-      {
-        "Codec": "h264",
-        "Language": "eng",
-        "Type": "Video",
-        "Height": 1080,
-        "Width": 1920,
-        "BitRate": 10000000,
-        "FrameRate": 23.976
-      },
-      {
-        "Codec": "ac3",
-        "Language": "eng",
-        "Type": "Audio",
-        "Channels": 6,
-        "SampleRate": 48000,
-        "BitRate": 640000
-      },
-      {
-        "Codec": "subrip",
-        "Language": "eng",
-        "Type": "Subtitle",
-        "IsDefault": false,
-        "IsForced": false
-      }
-    ],
-    "ImageTags": {
-      "Primary": "abc123",
-      "Backdrop": "def456",
-      "Logo": "ghi789"
-    }
-  }
-}
-```
+- [Authentication](#authentication)
+- [Webhook service](#webhook-service)
+- [Web interface: sign-in and accounts](#web-interface-sign-in-and-accounts)
+- [Web interface: webhook API keys](#web-interface-webhook-api-keys)
+- [Web interface: overview and notifications](#web-interface-overview-and-notifications)
+- [Web interface: configuration and connection tests](#web-interface-configuration-and-connection-tests)
+- [Web interface: templates](#web-interface-templates)
+- [Web interface: logs](#web-interface-logs)
+- [Web interface: HTTPS certificates](#web-interface-https-certificates)
+- [Web interface: backups](#web-interface-backups)
+- [Web interface: health](#web-interface-health)
+- [Rate limits and bans](#rate-limits-and-bans)
 
 </details>
 
-### Multi-Channel Discord Setup
+## Authentication
 
-<details>
-<summary><b>View Multi-Channel Configuration Example</b></summary>
+### Web interface sign-in
 
-```json
-{
-  "discord": {
-    "webhooks": {
-      "default": {
-        "url": "https://discord.com/api/webhooks/123/default",
-        "name": "📢 General",
-        "enabled": true
-      },
-      "movies": {
-        "url": "https://discord.com/api/webhooks/123/movies",
-        "name": "🎬 Movies",
-        "enabled": true,
-        "grouping": {
-          "mode": "event_type",
-          "delay_minutes": 5,
-          "max_items": 10
-        }
-      },
-      "tv": {
-        "url": "https://discord.com/api/webhooks/123/tv",
-        "name": "📺 TV Shows",
-        "enabled": true,
-        "grouping": {
-          "mode": "both",
-          "delay_minutes": 3,
-          "max_items": 15
-        }
-      },
-      "music": {
-        "url": "https://discord.com/api/webhooks/123/music",
-        "name": "🎵 Music",
-        "enabled": true
-      }
-    },
-    "routing": {
-      "enabled": true,
-      "movie_types": ["Movie"],
-      "tv_types": ["Episode", "Season", "Series"],
-      "music_types": ["Audio", "MusicAlbum", "MusicArtist"],
-      "fallback_webhook": "default"
-    }
-  }
-}
-```
+Sign-in is off until it is turned on, by `POST /api/auth/setup` for the first account or under Configuration → Web Interface. While it is off, the web interface's routes answer without a token, except `POST /api/auth/register` and `PUT /api/auth/password`, which always need a signed-in user.
 
-</details>
-
----
-
-## ⚠️ Error Handling
-
-### HTTP Status Codes
-
-| Code | Meaning | Common Cause |
-|------|---------|--------------|
-| 200 | Success | Request completed successfully |
-| 201 | Created | Resource created successfully |
-| 400 | Bad Request | Invalid input or malformed request |
-| 401 | Unauthorized | Missing or invalid authentication |
-| 403 | Forbidden | Valid auth but insufficient permissions |
-| 404 | Not Found | Resource doesn't exist |
-| 422 | Unprocessable Entity | Validation error |
-| 429 | Too Many Requests | Rate limit exceeded |
-| 500 | Internal Server Error | Server-side error |
-| 503 | Service Unavailable | Service temporarily down |
-
-### Error Response Format
-
-```json
-{
-  "detail": "Error message",
-  "status_code": 400,
-  "errors": [
-    {
-      "field": "server_url",
-      "message": "Invalid URL format",
-      "type": "validation_error"
-    }
-  ]
-}
-```
-
-### Common Errors
-
-#### Authentication Errors
-```json
-{
-  "detail": "Token has expired",
-  "status_code": 401,
-  "error_code": "TOKEN_EXPIRED"
-}
-```
-
-#### Validation Errors
-```json
-{
-  "detail": "Validation failed",
-  "status_code": 422,
-  "errors": [
-    {
-      "loc": ["body", "server_url"],
-      "msg": "invalid or missing URL scheme",
-      "type": "value_error.url.scheme"
-    }
-  ]
-}
-```
-
-#### Rate Limit Errors
-```json
-{
-  "detail": "Rate limit exceeded",
-  "status_code": 429,
-  "retry_after": 60
-}
-```
-
----
-
-## 📈 Rate Limiting
-
-### Discord Webhook Rate Limits
-
-| Limit Type | Value | Description |
-|------------|-------|-------------|
-| Requests per period | 5 | Maximum requests in period |
-| Period | 2 seconds | Rate limit window |
-| Channel limit | 30/minute | Per-channel message limit |
-| Queue size | 100 | Maximum queued notifications |
-
-### API Rate Limits
-
-| Endpoint | Limit | Window |
-|----------|-------|---------|
-| `/api/auth/login` | 5 | 1 minute |
-| `/api/auth/refresh` | 10 | 1 minute |
-| `/api/config` (PUT) | 10 | 1 minute |
-| `/webhook` | 100 | 1 minute |
-| Other endpoints | 60 | 1 minute |
-
-### Rate Limit Headers
+With sign-in on, every route except the ones marked "none" below needs an access token:
 
 ```http
-X-RateLimit-Limit: 60
-X-RateLimit-Remaining: 45
-X-RateLimit-Reset: 1704110400
-Retry-After: 30
+Authorization: Bearer <access_token>
 ```
 
-### Handling Rate Limits
+| Token | Lifetime | Use |
+|---|---|---|
+| Access token | 30 minutes | the `Authorization` header of each request |
+| Refresh token | 7 days | `POST /api/auth/refresh` for a new pair; each refresh token works once |
 
-```python
-import time
-import requests
+A request without a valid token answers 401.
 
-def make_request_with_retry(url, max_retries=3):
-    for attempt in range(max_retries):
-        response = requests.get(url)
-        
-        if response.status_code == 429:
-            retry_after = int(response.headers.get('Retry-After', 60))
-            print(f"Rate limited. Waiting {retry_after} seconds...")
-            time.sleep(retry_after)
-            continue
-            
-        return response
-    
-    raise Exception("Max retries exceeded")
+### Webhook API keys
+
+Webhook API keys are created in the web interface, under Configuration → Web Interface, or with `POST /api/webhook-keys`. A key is shown once, when it is created, and is sent as:
+
+```http
+Authorization: ApiKey <key>
 ```
 
----
+The webhook service's `/sync`, `/stats` and `/validate-templates` always need a key. `/webhook` needs one only while Require Webhook Authentication is on; sign-in tokens are not accepted there. A missing, unknown or revoked key answers 401 with `WWW-Authenticate: ApiKey`.
 
-## 🔗 Related Documentation
+### Client addresses behind a proxy
 
-- [Configuration Guide](../config/README.md)
-- [Template Documentation](../templates/README.md)
-- [Main README](../README.md)
+The client address used for rate limits, bans and logs comes from `X-Forwarded-For` only when the connection comes from an address in `FORWARDED_ALLOW_IPS`: a comma-separated list of addresses and CIDR ranges, by default `127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`.
 
----
+## Webhook service
 
-<div align="center">
+| Method and path | Authentication | Purpose |
+|---|---|---|
+| `POST /webhook` | an API key while webhook authentication is on | receives Jellyfin's events |
+| `GET /health` | none | health of the service and the parts it depends on |
+| `GET /stats` | API key | service, database, Discord and Jellyfin statistics |
+| `POST /sync` | API key | starts a library sync |
+| `GET /validate-templates` | API key | renders every template with sample data |
 
-**Need Help?**
+Every route answers 503 with `"Service not ready - still initializing"` while the service starts.
 
-[Open an Issue](https://github.com/jellynouncer/jellynouncer/issues) • [Discord Support](https://discord.gg/jellynouncer)
+### POST /webhook
 
-</div>
+The body is what the Jellyfin Webhook plugin sends from a Generic Destination with Send All Properties on: one flat JSON object.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ItemId` | string, required | the Jellyfin item id |
+| `Name` | string, required | the item's name |
+| `ItemType` | string, required | `Movie`, `Episode`, `Season`, `Series`, `Audio`, `MusicAlbum` and so on |
+| `NotificationType` | string | `ItemAdded` or `ItemDeleted`; any other type is ignored, and a payload without one is handled as `ItemAdded` |
+| `SeriesName`, `SeasonNumber`, `EpisodeNumber` | string, integer, integer | pair a deletion with the addition of the same episode |
+| `Provider_imdb`, `Provider_tmdb`, `Provider_tvdb`, `Provider_tvdbslug` | string | external ids used for ratings and links |
+| `ServerId`, `ServerName`, `ServerVersion`, `ServerUrl` | string | the Jellyfin server, shown in notifications |
+
+The plugin's other properties (`Overview`, `Year`, `Genres`, the `Video_0_*`, `Audio_0_*` and `Subtitle_0_*` stream fields and so on) are accepted; Jellynouncer reads an item's details from Jellyfin itself.
+
+The answer is 200 with what was done:
+
+| Field | Meaning |
+|---|---|
+| `status` | `success`, `ignored` or `error` |
+| `action` | `new_item`, `upgraded_item`, `metadata_updated` (stored without a notification), `deletion_queued` (held 30 seconds for a replacement), `item_deleted`, `rename_filtered`, `not_a_library_change`, or for errors `fetch_failed`, `deletion_failed` and `processing_failed` |
+| `item_id`, `item_name` | the item |
+| `changes` | for `upgraded_item`, how many changes were announced |
+| `message` | a description, for errors and ignored events |
+| `processing_time` | seconds |
+
+Other answers: 400 for a body that is not a readable payload, 401 for a missing or invalid API key while webhook authentication is on, 500 when processing fails unexpectedly.
+
+### GET /health
+
+Answers 200 when the status is `healthy` or `degraded`, and 503 when it is `unhealthy` or `error`, which is the case while Jellyfin cannot be reached.
+
+| Field | Meaning |
+|---|---|
+| `status` | `healthy`, `degraded`, `unhealthy` or `error` |
+| `timestamp` | UTC, ISO 8601 |
+| `components.jellyfin` | `status`, `connected`, and `server_name` and `version` when connected, or `error` |
+| `components.database` | `status`, `total_items`, `db_size_mb`, `wal_mode` |
+| `components.discord` | `status` (`healthy` with at least one webhook, else `warning`) and `enabled_webhooks`, the webhooks that are enabled and have a URL |
+| `components.metadata_services` | `status`, `enabled`, and `cache_duration_hours` when enabled |
+| `service_status` | `sync_in_progress`, `initial_sync_complete`, `server_was_offline`, `uptime_seconds` |
+
+### GET /stats
+
+| Field | Meaning |
+|---|---|
+| `service` | `version`, `uptime_seconds`, `sync_in_progress`, `initial_sync_complete` |
+| `database` | item counts and database size |
+| `webhooks` | `configured_webhooks`, and per webhook (`default`, `movies`, `tv`, `music`) its `name`, `enabled` and `has_url`; no URLs |
+| `notification_queue` | the Discord queue: its size, and counts of queued, sent, failed and retried notifications and rate-limit hits |
+| `jellyfin` | `connected`, `server_url`, `server_was_offline` |
+| `timestamp`, `service_info` | when the figures were read, and the service's name and version |
+
+### POST /sync
+
+Starts a full library sync in the background and answers at once with `{"status": "success", "message": "Library sync started", "sync_in_progress": true}`. A sync stores what it finds without announcing it. A request while a sync runs answers 409. `GET /stats` shows when it has finished.
+
+### GET /validate-templates
+
+Renders every template with sample data and checks that each produces valid JSON.
+
+| Field | Meaning |
+|---|---|
+| `status` | `success`, or `errors_found` when any template fails |
+| `summary` | `total_templates`, `valid_templates`, `invalid_templates` |
+| `templates` | per template file, its `status` and, for a failure, the `error` with its `line` and `column` when known |
+| `timestamp` | UTC, ISO 8601 |
+
+## Web interface: sign-in and accounts
+
+| Method and path | Authentication | Body or parameters | Answer |
+|---|---|---|---|
+| `POST /api/auth/login` | none | `{"username", "password"}` | a token pair; 401 for wrong credentials |
+| `POST /api/auth/refresh` | none | `{"refresh_token"}` | a new token pair; the refresh token sent stops working; 401 when it is not valid |
+| `POST /api/auth/logout` | none | `{"refresh_token"}` | `{"message"}`; the refresh token stops working |
+| `GET /api/auth/status` | none | | `{"auth_enabled", "require_webhook_auth", "has_admin"}` |
+| `POST /api/auth/setup` | none | `{"username", "password", "email"}` | creates the first account, turns sign-in on, and answers `{"message"}` with a token pair; 400 once any account exists |
+| `PUT /api/auth/settings` | sign-in | query parameters `auth_enabled` and `require_webhook_auth`, both `true` or `false` | `{"message", "auth_enabled", "require_webhook_auth"}` |
+| `PUT /api/auth/password` | a signed-in user | `{"current_password", "new_password"}` | a token pair for this session; every other session of the account ends; 400 when the current password is wrong |
+| `POST /api/auth/register` | a signed-in user | `{"username", "password", "email"}` | 201 with `{"message", "user_id"}`; 400 when the name is taken |
+
+A token pair is `{"access_token", "refresh_token", "token_type": "Bearer", "expires_in"}`, with `expires_in` in seconds. A username is 3 to 50 letters, digits, `_` and `-`; a password has at least 8 characters; `email` may be left out.
+
+## Web interface: webhook API keys
+
+These routes need a signed-in user while sign-in is on, and none while it is off or before any account exists.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/webhook-keys` | | `{"keys": [...]}`, the active keys without their values: `id`, `name`, `description`, `created_at`, `last_used`, `usage_count`, `last_ip` |
+| `POST /api/webhook-keys` | `{"name", "description"}`; a name of 1 to 100 characters | `{"success", "key", "id", "name", "message"}`; `key` is the only time the key is shown |
+| `DELETE /api/webhook-keys/{key_id}` | | `{"success", "message"}`; 404 when no active key has that id |
+
+## Web interface: overview and notifications
+
+| Method and path | Parameters | Answer |
+|---|---|---|
+| `GET /api/overview` | | the dashboard's figures: `total_items`, `items_today`, `items_week`, `discord_webhooks`, `recent_notifications`, `queue_stats`, `system_health`, `jellyfin_stats`, `historical_stats` (hourly counts for 24 hours), `synced_items`, `webhook_stats`, `notification_stats`, `filtering_stats`, `channel_routing` |
+| `POST /api/overview/refresh` | | refreshes the Jellyfin statistics in the background and answers `{"success", "message", "stats"}` with the current figures |
+| `GET /api/notifications` | `page` (from 1), `limit` (1 to 100, default 50), `hours` (1 to 24, default 4) | `{"notifications", "page", "limit", "total", "total_pages"}`, newest first |
+
+Each notification has `id` (the Jellyfin item id), `name`, `type`, `event` (`new`, `upgraded` or `deleted`), `status` (`sent` or `failed`), `discord_webhook` (the webhook's name: `default`, `movies`, `tv` or `music`), `error_message`, `timestamp` (UTC with its offset), `processing_time_ms`, and `metadata` when there is any.
+
+## Web interface: configuration and connection tests
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/config` | | the configuration, with every secret replaced by `***HIDDEN***` |
+| `PUT /api/config` | `{"section", "key", "value"}` | `{"success", "message"}`; 400 when the value is rejected |
+| `PUT /api/config/full` | a configuration object, whole or in part | `{"success", "message"}`; 422 with the rejected fields |
+| `GET /api/jellyfin/item/{item_id}` | | the item's details as Jellyfin reports them, with its codecs, resolution and image URLs; 404 when Jellyfin does not have it |
+| `POST /api/test/jellyfin` | `{"server_url", "api_key", "user_id"}` | `{"success", "message", "server_name", "version"}`; 400 when the connection fails |
+| `POST /api/test/discord/{webhook_name}` | `{"url"}` | posts a test message and answers `{"success", "message"}`; 400 for an address that is not a Discord webhook URL or a failed post |
+
+A full save is merged over the stored file and validated as the application will run it before it is written. Sent back as `***HIDDEN***`, a secret keeps its stored value; the same placeholder stands for the saved API key in the Jellyfin test, but only for the saved server, and for the saved webhook's URL in the Discord test.
+
+The webhook service applies saved settings before it handles its next webhook, without a restart. The `server`, `web_interface` and `ssl` settings and the database location take effect at the next start.
+
+## Web interface: templates
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/templates` | | the `.j2` files in the template directory: `name`, `filename`, `size`, `modified` (Unix time), `is_default` |
+| `GET /api/templates/{name}` | | `{"name", "content"}`; 404 for no such template |
+| `PUT /api/templates/{name}` | `{"name", "content"}` | `{"success", "message"}`; 400 when the content is not valid Jinja2 |
+| `POST /api/templates/{name}/restore` | | puts back the template shipped under that name; 404 when none was shipped |
+
+A saved template is used from the next notification on.
+
+## Web interface: logs
+
+| Method and path | Body or parameters | Answer |
+|---|---|---|
+| `GET /api/logs/files` | | `{"files": [...]}`, the log files in the log directory: `name`, `size`, `modified` (Unix time), `size_readable` |
+| `GET /api/logs/recent` | `limit` (1 to 1000, default 100), `level` | `{"logs", "count"}`, the latest entries of `jellynouncer-web.log` |
+| `POST /api/logs` | `{"file", "lines", "level", "component", "search"}` | `{"logs", "count"}`; each entry has `timestamp`, `level`, `component`, `message` |
+| `POST /api/logs/raw` | the same | `{"content", "type": "raw"}`, the matching lines as text |
+| `POST /api/logs/client` | `{"logs": [...], "sessionId", "timestamp"}` | none: writes the browser's log entries to the server log and answers `{"success", "processed", "sessionId"}` |
+
+`file` is a log file's plain name, such as `jellynouncer.log` or `jellynouncer.log.2`, and defaults to `jellynouncer.log`; any other name, a path included, answers 404. `lines` is at most 1000 and defaults to 100. The filters narrow together: `level` matches exactly, `component` and `search` match part of the entry. A browser log entry has `timestamp`, `level`, `sessionId`, `url`, `message`, and optional `metadata` and `userAgent`; its line breaks are written escaped.
+
+## Web interface: HTTPS certificates
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `POST /api/ssl/upload` | multipart form: `file`, and `type` of `cert` or `key` | `{"status", "path"}`, and for a certificate `key_path`, the stored key it was issued for or null; 400 for anything but a PEM certificate or an unencrypted PEM key |
+| `POST /api/ssl/generate-csr` | `{"commonName", "country", "state", "locality", "organization", "organizationalUnit", "email", "sanList"}` | `{"status", "csr", "private_key_path"}` |
+| `POST /api/ssl/generate-self-signed` | `{"commonName", "days"}`, defaults `localhost` and 365 | `{"status", "cert_path", "key_path", "valid_days"}`, and turns HTTPS on |
+
+Certificates and keys are kept in the `ssl` folder of the data directory, and keys are written readable by their owner only. The web interface serves HTTPS on port 9000 from its next restart.
+
+## Web interface: backups
+
+| Method and path | Body or parameters | Answer |
+|---|---|---|
+| `GET /api/backup/status` | | `{"enabled", "config", "statistics", "estimated_size", "estimated_size_mb", "next_backup"}` |
+| `GET /api/backup/list` | | `{"backups": [...]}`, newest first: `filename`, `size`, `created_at`, `type` (`manual`, `auto`, `pre-restore` or `test`), `compressed` |
+| `POST /api/backup/create` | form field `description` | `{"success", "backup", "message"}` |
+| `POST /api/backup/restore/{backup_name}` | query parameter `components`, repeated: any of `config`, `database`, `templates`, `ssl`, `logs`; default config, database and templates | backs up the current state first, then answers `{"success", "pre_restore_backup", "restored_components", "message"}`; 400 for a name that is not a backup's, 404 for a missing one, 500 naming what failed and the pre-restore backup |
+| `DELETE /api/backup/{backup_name}` | | `{"success", "message"}`; 404 for a missing backup |
+| `PUT /api/backup/config` | any of `enabled`, `schedule` (`hourly`, `daily`, `weekly`, `disabled`), `backup_time` (`HH:MM`), `retention_days`, `max_backups`, `compress`, `backup_config`, `backup_database`, `backup_templates`, `backup_ssl`, `backup_logs`, `backup_dir` | saves and applies the settings, answering `{"success", "message", "config"}`; 422 when they are rejected |
+| `POST /api/backup/test` | | writes a configuration-only backup, deletes it, and answers `{"success", "message"}` |
+
+These routes answer 503 until the backup system has started.
+
+## Web interface: health
+
+`GET /api/health`, without authentication, answers `{"status": "healthy", "timestamp", "service", "webhook_service"}`. `webhook_service` is what the webhook service's own health check on this host says:
+
+| Value | Meaning |
+|---|---|
+| `online` | it answered 200 |
+| `unhealthy` | it answered with a health report of a failing part, such as Jellyfin being unreachable |
+| `starting` | it is still initializing |
+| `offline` | nothing answered |
+| `unknown` | the web interface has not loaded the configuration that names the port yet |
+
+## Rate limits and bans
+
+These apply to the web interface; the webhook service has neither.
+
+- Each client may make 300 requests a minute. Past that, requests answer 429 with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. `/api/health`, `/api/auth/status`, `/api/overview` and `/api/config` are not counted.
+- Five 401 answers from `/api/auth/*` within ten minutes ban the client for 30 minutes. A banned client's requests answer 403 with `{"detail": "IP address is temporarily banned", "retry_after"}` and a `Retry-After` header.

@@ -83,7 +83,7 @@
           {%- if has_omdb %} • IMDb via OMDb{% endif -%}
           {%- if has_tvdb %} • TheTVDB{% endif -%}
           {%- if has_tmdb %} • TMDb{% endif %}",
-        "icon_url": {{ (jellyfin_url ~ "/web/favicon.png") | tojson }}
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

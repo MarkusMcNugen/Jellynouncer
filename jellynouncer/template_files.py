@@ -5,6 +5,7 @@ Templates are Jinja2 files that users edit through the web interface, so they re
 template can read the values it is given and call their ordinary methods, and cannot reach Python
 internals (underscore attributes, function globals) to run code in the container.
 """
+import json
 import re
 import shutil
 from pathlib import Path
@@ -12,9 +13,14 @@ from typing import Optional, Union
 
 from jinja2 import FileSystemBytecodeCache, FileSystemLoader
 from jinja2.sandbox import SandboxedEnvironment
+from markupsafe import Markup
 
 # The image copies the shipped templates here (Dockerfile: COPY templates/ /app/defaults/templates/).
 DEFAULT_TEMPLATES_DIR = Path("/app/defaults/templates")
+
+# A PNG of the Jellyfin icon at a stable public address, for embed footers: the web client's own icon
+# files carry a content hash in their names, and the configured server URL may be internal.
+JELLYFIN_ICON_URL = "https://raw.githubusercontent.com/jellyfin/jellyfin-ux/master/branding/web/favicons/touchicon144.png"
 
 TEMPLATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -29,12 +35,22 @@ def template_path(directory: PathLike, name: str) -> Path:
     return Path(directory) / f"{name}.j2"
 
 
+def json_string_content(value) -> str:
+    """Formats the value of a bare {{ expression }} for the inside of a JSON string literal: quotes,
+    backslashes and control characters are escaped. Markup, which tojson and safe return, is left as is."""
+    if isinstance(value, Markup):
+        return value
+    return json.dumps(str(value), ensure_ascii=False)[1:-1]
+
+
 def create_template_environment(directory: PathLike, bytecode_cache_dir: Optional[PathLike] = None) -> SandboxedEnvironment:
     """Builds the sandboxed environment notifications render in, loading templates from directory and
-    keeping compiled templates in bytecode_cache_dir when one is given."""
+    keeping compiled templates in bytecode_cache_dir when one is given. Templates produce Discord JSON, so
+    bare values are JSON-escaped (json_string_content) rather than HTML-escaped."""
     environment = SandboxedEnvironment(
         loader=FileSystemLoader(str(directory)),
-        autoescape=True,
+        autoescape=False,
+        finalize=json_string_content,
         trim_blocks=True,
         lstrip_blocks=True,
         cache_size=400,

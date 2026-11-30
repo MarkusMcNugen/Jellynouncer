@@ -28,7 +28,7 @@
         Shows appropriate emoji and type label for each media category
       #}
       "title": {% if item.item_type == 'Episode' -%}
-        {{ ("🆕📺 " ~ ((item.series_name | default('Unknown Series')) ~ " " ~ "S" ~ ("%02d" % (item.season_number | default(0))) ~ "E" ~ ("%02d" % (item.episode_number | default(0))) | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕📺 " ~ ((item.series_name | default('Unknown Series')) ~ " " ~ "S" ~ ("%02d" % (item.season_number or 0)) ~ "E" ~ ("%02d" % (item.episode_number or 0)) | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Series' -%}
         {{ ("🆕📺 " ~ (item.name | default('Unknown Series') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Movie' -%}
@@ -315,7 +315,7 @@
           (" • IMDb via OMDb" if item.omdb else "") ~
           (" • TheTVDB" if item.tvdb else "") ~
           (" • TMDb" if item.tmdb else "")) | tojson }},
-        "icon_url": {{ (jellyfin_url ~ "/web/favicon.png") | tojson }}
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       }
 
       {% if item.item_id %}

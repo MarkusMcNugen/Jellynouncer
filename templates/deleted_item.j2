@@ -48,7 +48,7 @@
       #}
       "description": {% if item.item_type == 'Episode' -%}
         {{ ("**" ~ (item.series_name | default('Unknown Series')) ~ "**\n" ~
-        "S" ~ "%02d"|format(item.season_number | default(0)) ~ "E" ~ "%02d"|format(item.episode_number | default(0)) ~ "\n" ~
+        "S" ~ "%02d"|format(item.season_number or 0) ~ "E" ~ "%02d"|format(item.episode_number or 0) ~ "\n" ~
         (item.name | default('Unknown Episode')) ~ "\n\n" ~
         "This item has been removed from the library.") | tojson }}
       {%- elif item.item_type in ['Series', 'Season'] -%}
@@ -102,7 +102,7 @@
         {% if item.year and item.item_type in ['Movie', 'Series'] and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
-          ,{
+          {
             "name": "📅 Year",
             "value": {{ item.year | tojson }},
             "inline": true
@@ -113,7 +113,7 @@
         {% if item.genres and item.genres | length > 0 and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
-          ,{
+          {
             "name": "🎭 Genre",
             "value": {{ (item.genres[:3] | join(', ')) | truncate(100, True, '...') | tojson }},
             "inline": true
@@ -124,7 +124,7 @@
         {% if item.file_path and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
-          ,{
+          {
             "name": "📂 Path",
             "value": {{ item.file_path | truncate(100, True, '...') | tojson }},
             "inline": false
@@ -135,9 +135,9 @@
         {% if field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
-          ,{
+          {
             "name": "🕐 Removed",
-            "value": "<t:{{ item.date_created | default(item.timestamp_created) | int }}:R>",
+            "value": "<t:{{ timestamp_unix }}:R>",
             "inline": true
           }
         {%- endif %}
@@ -149,11 +149,8 @@
         Show server information and timestamp
       #}
       "footer": {
-        "text": {{ (item.server_name | default('Jellyfin Server')) | tojson }}
-        {% if item.server_version -%}
-          ,
-          "icon_url": "https://raw.githubusercontent.com/jellyfin/jellyfin-ux/master/branding/SVG/icon-transparent.svg"
-        {%- endif %}
+        "text": {{ (item.server_name or 'Jellyfin Server') | tojson }},
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       },
 
       {#
@@ -161,7 +158,7 @@
         ---------
         Use current timestamp for deletion event
       #}
-      "timestamp": {{ item.timestamp | tojson }}
+      "timestamp": {{ timestamp | tojson }}
 
       {#
         No thumbnail for deleted items since content is gone

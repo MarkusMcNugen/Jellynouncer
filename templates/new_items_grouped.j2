@@ -8,6 +8,74 @@
   Supports: Movies, TV, Music, Other
   Discord limits: Single embed with multiple category fields
 #}
+{%- set has_omdb = new_items | selectattr('item.omdb') | list | length > 0 -%}
+{%- set has_tvdb = new_items | selectattr('item.tvdb') | list | length > 0 -%}
+{%- set has_tmdb = new_items | selectattr('item.tmdb') | list | length > 0 -%}
+{%- set sections = [] -%}
+
+{#- Movies: name, year, resolution and ratings -#}
+{%- if 'movies' in categories and categories.movies.new -%}
+  {%- set acc = namespace(lines=[]) -%}
+  {%- for item_data in categories.movies.new[:5] -%}
+    {%- set i = item_data.item -%}
+    {%- set ratings = [] -%}
+    {%- if i.omdb and i.omdb.imdb_rating and i.omdb.imdb_rating != 'N/A' -%}{%- set ratings = ratings + ['IMDb: ' ~ i.omdb.imdb_rating] -%}{%- endif -%}
+    {%- if i.tmdb and i.tmdb.rating_display -%}{%- set ratings = ratings + ['TMDb: ' ~ i.tmdb.rating_display ~ '/10'] -%}{%- endif -%}
+    {%- set acc.lines = acc.lines + ["**" ~ i.name ~ "**" ~ ((" (" ~ i.year ~ ")") if i.year else "") ~ ((" • " ~ i.video_height ~ "p") if i.video_height else "") ~ (("\n⭐ " ~ (ratings | join(' • '))) if ratings else "")] -%}
+  {%- endfor -%}
+  {%- if categories.movies.new | length > 5 -%}{%- set acc.lines = acc.lines + ["...and " ~ (categories.movies.new | length - 5) ~ " more"] -%}{%- endif -%}
+  {%- set sections = sections + [{"name": "🎬 Movies (" ~ (categories.movies.new | length) ~ ")", "value": acc.lines | join("\n")}] -%}
+{%- endif -%}
+
+{#- TV: series and episode numbers, resolution and TVDb rating -#}
+{%- if 'tv' in categories and categories.tv.new -%}
+  {%- set acc = namespace(lines=[]) -%}
+  {%- for item_data in categories.tv.new[:5] -%}
+    {%- set i = item_data.item -%}
+    {%- if i.item_type == 'Episode' -%}
+      {%- set title = "**" ~ (i.series_name or i.name) ~ "** S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0)) -%}
+    {%- else -%}
+      {%- set title = "**" ~ i.name ~ "**" -%}
+    {%- endif -%}
+    {%- set acc.lines = acc.lines + [title ~ ((" • " ~ i.video_height ~ "p") if i.video_height else "") ~ (("\n⭐ TVDb: " ~ i.tvdb.rating) if i.tvdb and i.tvdb.rating else "")] -%}
+  {%- endfor -%}
+  {%- if categories.tv.new | length > 5 -%}{%- set acc.lines = acc.lines + ["...and " ~ (categories.tv.new | length - 5) ~ " more"] -%}{%- endif -%}
+  {%- set sections = sections + [{"name": "📺 TV Content (" ~ (categories.tv.new | length) ~ ")", "value": acc.lines | join("\n")}] -%}
+{%- endif -%}
+
+{#- Music: tracks and albums with their artist -#}
+{%- if 'music' in categories and categories.music.new -%}
+  {%- set acc = namespace(lines=[]) -%}
+  {%- for item_data in categories.music.new[:6] -%}
+    {%- set i = item_data.item -%}
+    {%- if i.item_type == 'Audio' -%}
+      {%- set acc.lines = acc.lines + ["🎵 **" ~ i.name ~ "**" ~ ((" - " ~ i.artists[0]) if i.artists else "")] -%}
+    {%- elif i.item_type == 'MusicAlbum' -%}
+      {%- set acc.lines = acc.lines + ["💿 **" ~ i.name ~ "**" ~ ((" - " ~ i.album_artist) if i.album_artist else "")] -%}
+    {%- else -%}
+      {%- set acc.lines = acc.lines + ["**" ~ i.name ~ "**"] -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- if categories.music.new | length > 6 -%}{%- set acc.lines = acc.lines + ["...and " ~ (categories.music.new | length - 6) ~ " more"] -%}{%- endif -%}
+  {%- set sections = sections + [{"name": "🎵 Music (" ~ (categories.music.new | length) ~ ")", "value": acc.lines | join("\n")}] -%}
+{%- endif -%}
+
+{#- Everything else: name and type -#}
+{%- if 'other' in categories and categories.other.new -%}
+  {%- set acc = namespace(lines=[]) -%}
+  {%- for item_data in categories.other.new[:6] -%}
+    {%- set acc.lines = acc.lines + ["**" ~ item_data.item.name ~ "** (" ~ item_data.item.item_type ~ ")"] -%}
+  {%- endfor -%}
+  {%- if categories.other.new | length > 6 -%}{%- set acc.lines = acc.lines + ["...and " ~ (categories.other.new | length - 6) ~ " more"] -%}{%- endif -%}
+  {%- set sections = sections + [{"name": "📁 Other (" ~ (categories.other.new | length) ~ ")", "value": acc.lines | join("\n")}] -%}
+{%- endif -%}
+
+{%- set summary = ["**Total Items:** " ~ total_items] -%}
+{%- if 'movies' in categories -%}{%- set summary = summary + ["🎬 Movies: " ~ (categories.movies.new | length)] -%}{%- endif -%}
+{%- if 'tv' in categories -%}{%- set summary = summary + ["📺 TV: " ~ (categories.tv.new | length)] -%}{%- endif -%}
+{%- if 'music' in categories -%}{%- set summary = summary + ["🎵 Music: " ~ (categories.music.new | length)] -%}{%- endif -%}
+{%- if 'other' in categories -%}{%- set summary = summary + ["📁 Other: " ~ (categories.other.new | length)] -%}{%- endif -%}
+{%- set sections = sections + [{"name": "📊 Summary", "value": summary | join("\n")}] %}
 {
   "embeds": [
     {
@@ -18,139 +86,23 @@
       "color": 65280,
 
       "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {#
-          Movies Category
-          ---------------
-        #}
-        {% if 'movies' in categories and categories.movies.new|length > 0 %}
-          {% set field_count.value = field_count.value + 1 %}
+        {% for section in sections %}
         {
-          "name": "🎬 Movies ({{ categories.movies.new|length }})",
-          "value": {{ (
-            {%- for item_data in categories.movies.new[:5] -%}
-              "**" ~ item_data.item.name ~ "**" ~
-              (" (" ~ item_data.item.year ~ ")" if item_data.item.year else "") ~
-              (" • " ~ item_data.item.video_height ~ "p" if item_data.item.video_height else "") ~
-              {%- set rating_parts = [] -%}
-              {%- if item_data.item.omdb and item_data.item.omdb.imdb_rating and item_data.item.omdb.imdb_rating != 'N/A' -%}
-                {%- set _ = rating_parts.append('IMDb: ' ~ item_data.item.omdb.imdb_rating) -%}
-              {%- endif -%}
-              {%- if item_data.item.tmdb and item_data.item.tmdb.rating_display -%}
-                {%- set _ = rating_parts.append('TMDb: ' ~ item_data.item.tmdb.rating_display ~ '/10') -%}
-              {%- endif -%}
-              ("\n⭐ " ~ (rating_parts | join(' • ')) if rating_parts|length > 0 else "") ~
-              ("\n" if not loop.last else "")
-            {%- endfor -%}
-            {%- if categories.movies.new|length > 5 %}\n...and {{ categories.movies.new|length - 5 }} more{% endif %}
-          ) | tojson }},
+          "name": {{ section.name | tojson }},
+          "value": {{ section.value | truncate(1024, True, '...') | tojson }},
           "inline": false
-        }
-        {% endif %}
-
-        {#
-          TV Category
-          -----------
-        #}
-        {% if 'tv' in categories and categories.tv.new|length > 0 %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "📺 TV Content ({{ categories.tv.new|length }})",
-          "value": {{ (
-            {%- for item_data in categories.tv.new[:5] -%}
-              {%- if item_data.item.item_type == 'Episode' -%}
-                \"**\" ~ item_data.item.series_name ~ \"** S\" ~ ('%02d'|format(item_data.item.season_number or 0)) ~ \"E\" ~ ('%02d'|format(item_data.item.episode_number or 0))
-              {%- else -%}
-                \"**\" ~ item_data.item.name ~ \"**\"
-              {%- endif %} ~
-              (\" • \" ~ item_data.item.video_height ~ \"p\" if item_data.item.video_height else \"\") ~
-              (\"\\n⭐ TVDb: \" ~ item_data.item.tvdb.rating if item_data.item.tvdb and item_data.item.tvdb.rating else \"\") ~
-              (\"\\n\" if not loop.last else \"\")
-            {%- endfor -%}
-            {%- if categories.tv.new|length > 5 %}\\n...and {{ categories.tv.new|length - 5 }} more{% endif %}
-          ) | tojson }},
-          "inline": false
-        }
-        {% endif %}
-
-        {#
-          Music Category
-          --------------
-        #}
-        {% if 'music' in categories and categories.music.new|length > 0 %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "🎵 Music ({{ categories.music.new|length }})",
-          "value": {{ (
-            {%- for item_data in categories.music.new[:6] -%}
-              {%- if item_data.item.item_type == 'Audio' -%}
-                \"🎵 **\" ~ item_data.item.name ~ \"**\" ~
-                (\" - \" ~ item_data.item.artists[0] if item_data.item.artists else \"\")
-              {%- elif item_data.item.item_type == 'MusicAlbum' -%}
-                \"💿 **\" ~ item_data.item.name ~ \"**\" ~
-                (\" - \" ~ item_data.item.album_artist if item_data.item.album_artist else \"\")
-              {%- else -%}
-                \"**\" ~ item_data.item.name ~ \"**\"
-              {%- endif %} ~
-              (\"\\n\" if not loop.last else \"\")
-            {%- endfor -%}
-            {%- if categories.music.new|length > 6 %}\\n...and {{ categories.music.new|length - 6 }} more{% endif %}
-          ) | tojson }},
-          "inline": false
-        }
-        {% endif %}
-
-        {#
-          Other Category
-          --------------
-        #}
-        {% if 'other' in categories and categories.other.new|length > 0 %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "📁 Other ({{ categories.other.new|length }})",
-          "value": {{ (
-            {%- for item_data in categories.other.new[:6] -%}
-              "**" ~ item_data.item.name ~ "** (" ~ item_data.item.item_type ~ ")" ~
-              ("\n" if not loop.last else "")
-            {%- endfor -%}
-            {%- if categories.other.new|length > 6 %}\n...and {{ categories.other.new|length - 6 }} more{% endif %}
-          ) | tojson }},
-          "inline": false
-        }
-        {% endif %}
-
-        {#
-          Summary Statistics
-          ------------------
-        #}
-        {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "📊 Summary",
-          "value": {{ ("**Total Items:** " ~ total_items ~
-            ("\n🎬 Movies: " ~ categories.movies.new|length if 'movies' in categories else "") ~
-            ("\n📺 TV: " ~ categories.tv.new|length if 'tv' in categories else "") ~
-            ("\n🎵 Music: " ~ categories.music.new|length if 'music' in categories else "") ~
-            ("\n📁 Other: " ~ categories.other.new|length if 'other' in categories else "")
-          ) | tojson }},
-          "inline": false
-        }
+        }{% if not loop.last %},{% endif %}
+        {% endfor %}
       ],
 
       "footer": {
         "text": {{ ("Jellyfin" ~
-          (" • " ~ new_items[0].item.server_name if new_items and new_items[0].item.server_name else "") ~
-          {%- set has_omdb = new_items | selectattr('item.omdb') | list | length > 0 if new_items else false -%}
-          {%- set has_tvdb = new_items | selectattr('item.tvdb') | list | length > 0 if new_items else false -%}
-          {%- set has_tmdb = new_items | selectattr('item.tmdb') | list | length > 0 if new_items else false -%}
+          ((" • " ~ new_items[0].item.server_name) if new_items and new_items[0].item.server_name else "") ~
           (" • IMDb via OMDb" if has_omdb else "") ~
           (" • TheTVDB" if has_tvdb else "") ~
           (" • TMDb" if has_tmdb else "")
         ) | tojson }},
-        "icon_url": {{ (jellyfin_url ~ "/web/favicon.png") | tojson }}
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

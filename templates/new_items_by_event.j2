@@ -8,6 +8,9 @@
   Optimized for: Multiple items added at once
   Discord limits: Respects field count and character limits
 #}
+{%- set has_omdb = new_items | selectattr('item.omdb') | list | length > 0 -%}
+{%- set has_tvdb = new_items | selectattr('item.tvdb') | list | length > 0 -%}
+{%- set has_tmdb = new_items | selectattr('item.tmdb') | list | length > 0 -%}
 {
   "embeds": [
     {
@@ -26,34 +29,35 @@
           Limit to 20 items to stay within field limits
         #}
         {% for item_data in new_items[:20] %}
+          {%- set i = item_data.item -%}
+          {%- set parts = [] -%}
+          {%- if i.item_type == 'Episode' -%}
+            {%- set parts = parts + [(i.series_name or '') ~ " S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0))] -%}
+          {%- endif -%}
+          {%- set specs = [] -%}
+          {%- if i.video_height -%}
+            {%- set specs = specs + ["📐 " ~ i.video_height ~ "p" ~ ((" " ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}
+          {%- endif -%}
+          {%- if i.video_codec -%}{%- set specs = specs + ["🎞️ " ~ (i.video_codec | upper)] -%}{%- endif -%}
+          {%- if i.audio_codec -%}{%- set specs = specs + ["🔊 " ~ (i.audio_codec | upper)] -%}{%- endif -%}
+          {%- if specs -%}{%- set parts = parts + [specs | join(' • ')] -%}{%- endif -%}
+          {#
+            Add primary rating if available
+            --------------------------------
+            Priority: IMDb → TMDb → TVDb
+          #}
+          {%- if i.omdb and i.omdb.imdb_rating and i.omdb.imdb_rating != 'N/A' -%}
+            {%- set parts = parts + ["⭐ IMDb: " ~ i.omdb.imdb_rating] -%}
+          {%- elif i.tmdb and i.tmdb.rating_display -%}
+            {%- set parts = parts + ["⭐ TMDb: " ~ i.tmdb.rating_display ~ "/10"] -%}
+          {%- elif i.tvdb and i.tvdb.rating -%}
+            {%- set parts = parts + ["⭐ TVDb: " ~ i.tvdb.rating] -%}
+          {%- endif %}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
         {
-          "name": {{ (item_data.item.item_type ~ ": " ~ ((item_data.item.name[:200] + '...') if item_data.item.name|length > 200 else item_data.item.name)) | tojson }},
-
-          "value": {{ (
-            (item_data.item.series_name ~ \" S\" ~ ('%02d'|format(item_data.item.season_number or 0)) ~ \"E\" ~ ('%02d'|format(item_data.item.episode_number or 0))
-             if item_data.item.item_type == 'Episode' else \"\") ~
-
-            (\"\\n📐 \" ~ item_data.item.video_height ~ \"p\" ~
-             (\" \" ~ item_data.item.video_range if item_data.item.video_range and item_data.item.video_range != 'SDR' else \"\")
-             if item_data.item.video_height else \"\") ~
-
-            (\" • 🎞️ \" ~ (item_data.item.video_codec | upper) if item_data.item.video_codec else \"\") ~
-
-            (\" • 🔊 \" ~ (item_data.item.audio_codec | upper) if item_data.item.audio_codec else \"\") ~
-
-            {#
-              Add primary rating if available
-              --------------------------------
-              Priority: IMDb → TMDb → TVDb
-            #}
-            (\"\\n⭐ IMDb: \" ~ item_data.item.omdb.imdb_rating if item_data.item.omdb and item_data.item.omdb.imdb_rating and item_data.item.omdb.imdb_rating != 'N/A'
-             else \"\\n⭐ TMDb: \" ~ item_data.item.tmdb.rating_display ~ "/10" if item_data.item.tmdb and item_data.item.tmdb.rating_display
-             else \"\\n⭐ TVDb: \" ~ item_data.item.tvdb.rating if item_data.item.tvdb and item_data.item.tvdb.rating
-             else \"\")
-          ) | tojson }},
-
+          "name": {{ (i.item_type ~ ": " ~ (i.name | truncate(200, True, '...'))) | tojson }},
+          "value": {{ ((parts | join("\n")) or "Added to the library") | tojson }},
           "inline": true
         }
         {% endfor %}
@@ -70,15 +74,12 @@
 
       "footer": {
         "text": {{ ("Jellyfin" ~
-          (" • " ~ new_items[0].item.server_name if new_items[0].item.server_name else "") ~
-          {%- set has_omdb = new_items | selectattr('item.omdb') | list | length > 0 -%}
-          {%- set has_tvdb = new_items | selectattr('item.tvdb') | list | length > 0 -%}
-          {%- set has_tmdb = new_items | selectattr('item.tmdb') | list | length > 0 -%}
+          ((" • " ~ new_items[0].item.server_name) if new_items[0].item.server_name else "") ~
           (" • IMDb via OMDb" if has_omdb else "") ~
           (" • TheTVDB" if has_tvdb else "") ~
           (" • TMDb" if has_tmdb else "")
         ) | tojson }},
-        "icon_url": {{ (jellyfin_url ~ "/web/favicon.png") | tojson }}
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

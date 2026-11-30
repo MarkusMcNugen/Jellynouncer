@@ -29,7 +29,7 @@
       #}
       "description": {{ (
         ("**" ~ (item.series_name | default('Unknown Series')) ~ "**\n" ~
-         "S" ~ ("%02d" % (item.season_number | default(0))) ~ "E" ~ ("%02d" % (item.episode_number | default(0))) ~ "\n" ~
+         "S" ~ ("%02d" % (item.season_number or 0)) ~ "E" ~ ("%02d" % (item.episode_number or 0)) ~ "\n" ~
          (item.name | default('Unknown Episode')) ~
          ("\n*Originally aired: " ~ item.air_time ~ "*" if item.air_time else "") ~
          ("\n\n" ~ ((item.tvdb.overview[:800] + '...') if item.tvdb.overview | length > 800 else item.tvdb.overview) if item.tvdb and item.tvdb.overview
@@ -173,31 +173,29 @@
         {% endif %}
 
         {% if has_ratings and fields_added.count < 25 %}
+          {%- set rating_parts = [] -%}
+          {%- if item.omdb and item.omdb.imdb_rating and item.omdb.imdb_rating != 'N/A' -%}
+            {%- set rating_parts = rating_parts + ['**IMDb:** ' ~ item.omdb.imdb_rating ~ '/10'] -%}
+          {%- endif -%}
+          {%- if item.omdb and item.omdb.ratings_dict.rotten_tomatoes -%}
+            {%- set rating_parts = rating_parts + ['**RT:** ' ~ item.omdb.ratings_dict.rotten_tomatoes.value] -%}
+          {%- endif -%}
+          {%- if item.omdb and item.omdb.metascore and item.omdb.metascore != 'N/A' -%}
+            {%- set rating_parts = rating_parts + ['**MC:** ' ~ item.omdb.metascore ~ '/100'] -%}
+          {%- endif -%}
+          {%- if item.tmdb and item.tmdb.rating_display -%}
+            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.tmdb.rating_display ~ '/10'] -%}
+          {%- elif item.omdb and item.omdb.ratings_dict.tmdb -%}
+            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.omdb.ratings_dict.tmdb.value] -%}
+          {%- endif -%}
+          {%- if item.tvdb and item.tvdb.rating -%}
+            {%- set rating_parts = rating_parts + ['**TVDb:** ' ~ item.tvdb.rating ~ '/10'] -%}
+          {%- endif %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "⭐ Ratings",
-          "value": {{ (
-            {%- set rating_parts = [] -%}
-            {%- if item.omdb and item.omdb.imdb_rating and item.omdb.imdb_rating != 'N/A' -%}
-              {%- set _ = rating_parts.append('**IMDb:** ' ~ item.omdb.imdb_rating ~ '/10') -%}
-            {%- endif -%}
-            {%- if item.omdb and item.omdb.ratings_dict.rotten_tomatoes -%}
-              {%- set _ = rating_parts.append('**RT:** ' ~ item.omdb.ratings_dict.rotten_tomatoes.value) -%}
-            {%- endif -%}
-            {%- if item.omdb and item.omdb.metascore and item.omdb.metascore != 'N/A' -%}
-              {%- set _ = rating_parts.append('**MC:** ' ~ item.omdb.metascore ~ '/100') -%}
-            {%- endif -%}
-            {%- if item.tmdb and item.tmdb.rating_display -%}
-              {%- set _ = rating_parts.append('**TMDb:** ' ~ item.tmdb.rating_display ~ '/10') -%}
-            {%- elif item.omdb and item.omdb.ratings_dict.tmdb -%}
-              {%- set _ = rating_parts.append('**TMDb:** ' ~ item.omdb.ratings_dict.tmdb.value) -%}
-            {%- endif -%}
-            {%- if item.tvdb and item.tvdb.rating -%}
-              {%- set _ = rating_parts.append('**TVDb:** ' ~ item.tvdb.rating ~ '/10') -%}
-            {%- endif -%}
-            rating_parts | join(' • ')
-          ) | tojson }},
+          "value": {{ (rating_parts | join(' • ')) | tojson }},
           "inline": false
         }
         {% endif %}
@@ -347,18 +345,16 @@
 
         {# External IDs for reference #}
         {% if (item.imdb_id or item.tmdb_id or item.tvdb_id) and fields_added.count < 25 %}
+          {%- set id_parts = [] -%}
+          {%- if item.imdb_id %}{% set id_parts = id_parts + ['[IMDb](https://www.imdb.com/title/' ~ item.imdb_id ~ '/)'] %}{% endif -%}
+          {%- if item.tmdb_id and item.item_type == 'Movie' %}{% set id_parts = id_parts + ['[TMDb](https://www.themoviedb.org/movie/' ~ item.tmdb_id ~ ')'] %}{% endif -%}
+          {%- if item.tmdb_id and item.item_type in ['Series', 'Season', 'Episode'] %}{% set id_parts = id_parts + ['[TMDb](https://www.themoviedb.org/tv/' ~ item.tmdb_id ~ ')'] %}{% endif -%}
+          {%- if item.tvdb_id %}{% set id_parts = id_parts + ['[TVDb](https://thetvdb.com/series/' ~ item.tvdb_id ~ ')'] %}{% endif %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "🔗 External IDs",
-          "value": {{ (
-            {%- set id_parts = [] -%}
-            {%- if item.imdb_id %}{% set _ = id_parts.append('[IMDb](https://www.imdb.com/title/' ~ item.imdb_id ~ '/)') %}{% endif -%}
-            {%- if item.tmdb_id and item.item_type == 'Movie' %}{% set _ = id_parts.append('[TMDb](https://www.themoviedb.org/movie/' ~ item.tmdb_id ~ ')') %}{% endif -%}
-            {%- if item.tmdb_id and item.item_type in ['Series', 'Season', 'Episode'] %}{% set _ = id_parts.append('[TMDb](https://www.themoviedb.org/tv/' ~ item.tmdb_id ~ ')') %}{% endif -%}
-            {%- if item.tvdb_id %}{% set _ = id_parts.append('[TVDb](https://thetvdb.com/series/' ~ item.tvdb_id ~ ')') %}{% endif -%}
-            id_parts | join(' • ')
-          ) | tojson }},
+          "value": {{ (id_parts | join(' • ')) | tojson }},
           "inline": false
         }
         {% endif %}
@@ -394,7 +390,7 @@
           (" • TheTVDB" if item.tvdb else "") ~
           (" • TMDb" if item.tmdb else "")
         ) | tojson }},
-        "icon_url": {{ (jellyfin_url ~ "/web/favicon.png") | tojson }}
+        "icon_url": {{ jellyfin_icon_url | tojson }}
       },
 
       {% if item.item_id %}

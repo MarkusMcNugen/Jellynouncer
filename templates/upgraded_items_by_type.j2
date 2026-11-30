@@ -2,256 +2,134 @@
   Upgraded Items By Type Template for Jellynouncer
   =================================================
 
-  Groups upgraded items by media type with metadata enrichment.
+  Groups upgraded items of one media type into one notification.
   Shows upgrade changes and current quality with ratings.
 
-  Categories: movies, tv, music, other
+  Variables: category (movies, tv, music or other), upgraded_items, total_items
 #}
+{%- set has_omdb = upgraded_items | selectattr('item.omdb') | list | length > 0 -%}
+{%- set has_tvdb = upgraded_items | selectattr('item.tvdb') | list | length > 0 -%}
+{%- set has_tmdb = upgraded_items | selectattr('item.tmdb') | list | length > 0 -%}
+{%- set acc = namespace(fields=[]) -%}
+
+{%- if category == 'movies' -%}
+  {%- set title = "⬆️ Movies Upgraded (" ~ total_items ~ ")" -%}
+  {%- set description = "The following movies have been upgraded in Jellyfin:" -%}
+  {%- for item_data in upgraded_items[:8] -%}
+    {%- set i = item_data.item -%}
+    {%- set item_acc = namespace(lines=[]) -%}
+    {%- if item_data.changes -%}
+      {%- set item_acc.lines = item_acc.lines + ["**Upgrades:**"] -%}
+      {%- for change in item_data.changes[:2] -%}
+        {%- set item_acc.lines = item_acc.lines + ["• " ~ (change.old_value or 'Unknown') ~ " → **" ~ (change.new_value or 'Unknown') ~ "**"] -%}
+      {%- endfor -%}
+      {%- if item_data.changes | length > 2 -%}{%- set item_acc.lines = item_acc.lines + ["(+" ~ (item_data.changes | length - 2) ~ " more)"] -%}{%- endif -%}
+    {%- endif -%}
+    {%- set specs = [] -%}
+    {%- if i.video_height -%}{%- set specs = specs + ["📐 Now: " ~ i.video_height ~ "p" ~ ((" " ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}{%- endif -%}
+    {%- if i.video_codec -%}{%- set specs = specs + ["🎞️ " ~ (i.video_codec | upper)] -%}{%- endif -%}
+    {%- if i.audio_codec -%}{%- set specs = specs + ["🔊 " ~ (i.audio_codec | upper)] -%}{%- endif -%}
+    {%- if specs -%}{%- set item_acc.lines = item_acc.lines + [specs | join(" • ")] -%}{%- endif -%}
+    {%- set ratings = [] -%}
+    {%- if i.omdb and i.omdb.imdb_rating and i.omdb.imdb_rating != 'N/A' -%}{%- set ratings = ratings + ['IMDb: ' ~ i.omdb.imdb_rating] -%}{%- endif -%}
+    {%- if i.omdb and i.omdb.ratings_dict and i.omdb.ratings_dict.rotten_tomatoes -%}{%- set ratings = ratings + ['RT: ' ~ i.omdb.ratings_dict.rotten_tomatoes.value] -%}{%- endif -%}
+    {%- if i.tmdb and i.tmdb.rating_display -%}{%- set ratings = ratings + ['TMDb: ' ~ i.tmdb.rating_display ~ '/10'] -%}{%- endif -%}
+    {%- if ratings -%}{%- set item_acc.lines = item_acc.lines + ["⭐ " ~ (ratings | join(' • '))] -%}{%- endif -%}
+    {%- set acc.fields = acc.fields + [{"name": "🎬 " ~ i.name ~ ((" (" ~ i.year ~ ")") if i.year else ""), "value": item_acc.lines | join("\n"), "inline": false}] -%}
+  {%- endfor -%}
+  {%- if upgraded_items | length > 8 -%}
+    {%- set acc.fields = acc.fields + [{"name": "➕ Additional Movie Upgrades", "value": "And " ~ (upgraded_items | length - 8) ~ " more movies upgraded...", "inline": false}] -%}
+  {%- endif -%}
+
+{%- elif category == 'tv' -%}
+  {%- set title = "⬆️ TV Content Upgraded (" ~ total_items ~ ")" -%}
+  {%- set description = "The following TV content has been upgraded in Jellyfin:" -%}
+  {%- for item_data in upgraded_items[:8] -%}
+    {%- set i = item_data.item -%}
+    {%- set name = "📺 " ~ (((i.series_name or '') ~ " - " ~ i.name) if i.item_type == 'Episode' else i.name) -%}
+    {%- set item_acc = namespace(lines=[]) -%}
+    {%- if i.item_type == 'Episode' -%}{%- set item_acc.lines = item_acc.lines + ["S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0))] -%}{%- endif -%}
+    {%- if item_data.changes -%}
+      {%- set item_acc.lines = item_acc.lines + ["**Upgrades:**"] -%}
+      {%- for change in item_data.changes[:2] -%}
+        {%- set item_acc.lines = item_acc.lines + ["• " ~ (change.old_value or 'Unknown') ~ " → **" ~ (change.new_value or 'Unknown') ~ "**"] -%}
+      {%- endfor -%}
+      {%- if item_data.changes | length > 2 -%}{%- set item_acc.lines = item_acc.lines + ["(+" ~ (item_data.changes | length - 2) ~ " more)"] -%}{%- endif -%}
+    {%- endif -%}
+    {%- if i.video_height -%}{%- set item_acc.lines = item_acc.lines + ["📐 Now: " ~ i.video_height ~ "p" ~ ((" " ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}{%- endif -%}
+    {%- set ratings = [] -%}
+    {%- if i.tvdb and i.tvdb.rating -%}{%- set ratings = ratings + ['TVDb: ' ~ i.tvdb.rating] -%}{%- endif -%}
+    {%- if i.omdb and i.omdb.imdb_rating and i.omdb.imdb_rating != 'N/A' -%}{%- set ratings = ratings + ['IMDb: ' ~ i.omdb.imdb_rating] -%}{%- endif -%}
+    {%- if ratings -%}{%- set item_acc.lines = item_acc.lines + ["⭐ " ~ (ratings | join(' • '))] -%}{%- endif -%}
+    {%- set acc.fields = acc.fields + [{"name": name, "value": item_acc.lines | join("\n"), "inline": false}] -%}
+  {%- endfor -%}
+  {%- if upgraded_items | length > 8 -%}
+    {%- set acc.fields = acc.fields + [{"name": "➕ Additional TV Upgrades", "value": "And " ~ (upgraded_items | length - 8) ~ " more TV items upgraded...", "inline": false}] -%}
+  {%- endif -%}
+
+{%- elif category == 'music' -%}
+  {%- set title = "⬆️ Music Upgraded (" ~ total_items ~ ")" -%}
+  {%- set description = "The following music has been upgraded in Jellyfin:" -%}
+  {%- for item_data in upgraded_items[:10] -%}
+    {%- set i = item_data.item -%}
+    {%- set lines = [] -%}
+    {%- if i.album -%}{%- set lines = lines + ["Album: " ~ i.album] -%}{%- endif -%}
+    {%- if i.artists -%}{%- set lines = lines + ["Artist: " ~ (i.artists | join(', '))] -%}{%- endif -%}
+    {%- if item_data.changes -%}
+      {%- set change = item_data.changes[0] -%}
+      {%- set lines = lines + ["**Upgrades:**", "• " ~ (change.old_value or 'Unknown') ~ " → **" ~ (change.new_value or 'Unknown') ~ "**"] -%}
+    {%- endif -%}
+    {%- if i.audio_codec -%}{%- set lines = lines + ["🔊 Now: " ~ (i.audio_codec | upper) ~ ((" @ " ~ ((i.audio_bitrate / 1000) | round(0) | int) ~ " kbps") if i.audio_bitrate else "")] -%}{%- endif -%}
+    {%- set acc.fields = acc.fields + [{"name": "🎵 " ~ i.name, "value": lines | join("\n"), "inline": true}] -%}
+  {%- endfor -%}
+  {%- if upgraded_items | length > 10 -%}
+    {%- set acc.fields = acc.fields + [{"name": "➕ Additional Music Upgrades", "value": "And " ~ (upgraded_items | length - 10) ~ " more music items upgraded...", "inline": false}] -%}
+  {%- endif -%}
+
+{%- else -%}
+  {%- set title = "⬆️ Items Upgraded (" ~ total_items ~ ")" -%}
+  {%- set description = "The following items have been upgraded in Jellyfin:" -%}
+  {%- for item_data in upgraded_items[:15] -%}
+    {%- set i = item_data.item -%}
+    {%- if item_data.changes -%}
+      {%- set value = "Upgraded: " ~ (item_data.changes[0].old_value or 'Unknown') ~ " → **" ~ (item_data.changes[0].new_value or 'Unknown') ~ "**" -%}
+    {%- else -%}
+      {%- set value = "Item upgraded" -%}
+    {%- endif -%}
+    {%- set acc.fields = acc.fields + [{"name": i.item_type ~ ": " ~ i.name, "value": value, "inline": true}] -%}
+  {%- endfor -%}
+  {%- if upgraded_items | length > 15 -%}
+    {%- set acc.fields = acc.fields + [{"name": "➕ Additional Upgrades", "value": "And " ~ (upgraded_items | length - 15) ~ " more items upgraded...", "inline": false}] -%}
+  {%- endif -%}
+{%- endif %}
 {
   "embeds": [
-    {% if category == 'movies' %}
     {
-      "title": "⬆️ Movies Upgraded ({{ total_items }})",
-      "description": "The following movies have been upgraded in Jellyfin:",
+      "title": {{ title | tojson }},
+      "description": {{ description | tojson }},
       "color": {{ color }},
 
       "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {% for item_data in upgraded_items[:8] %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
+        {% for field in acc.fields %}
         {
-          "name": "🎬 {{ (item_data.item.name[:230] + '...') if item_data.item.name|length > 230 else item_data.item.name }}
-            {%- if item_data.item.year %} ({{ item_data.item.year }}){% endif %}",
-
-          "value": "
-            {#
-              Show upgrade changes
-              --------------------
-            #}
-            {%- if item_data.changes and item_data.changes|length > 0 -%}
-              **Upgrades:**
-              {%- for change in item_data.changes[:2] %}
-                \n• {{ change.old_value or 'Unknown' }} → **{{ change.new_value or 'Unknown' }}**
-              {%- endfor -%}
-              {%- if item_data.changes|length > 2 %} (+{{ item_data.changes|length - 2 }} more){% endif -%}
-            {%- endif -%}
-
-            {#
-              Current specs
-              -------------
-            #}
-            {%- if item_data.item.video_height -%}
-              \n📐 Now: {{ item_data.item.video_height }}p
-              {%- if item_data.item.video_range and item_data.item.video_range != 'SDR' %} {{ item_data.item.video_range }}{% endif -%}
-            {%- endif -%}
-
-            {%- if item_data.item.video_codec -%}
-              • 🎞️ {{ item_data.item.video_codec|upper }}
-            {%- endif -%}
-
-            {%- if item_data.item.audio_codec -%}
-              • 🔊 {{ item_data.item.audio_codec|upper }}
-            {%- endif -%}
-
-            {#
-              Inline ratings for movies
-              --------------------------
-            #}
-            {%- set rating_parts = [] -%}
-            {%- if item_data.item.omdb and item_data.item.omdb.imdb_rating and item_data.item.omdb.imdb_rating != 'N/A' -%}
-              {%- set _ = rating_parts.append('IMDb: ' ~ item_data.item.omdb.imdb_rating) -%}
-            {%- endif -%}
-            {%- if item_data.item.omdb and item_data.item.omdb.ratings_dict.rotten_tomatoes -%}
-              {%- set _ = rating_parts.append('RT: ' ~ item_data.item.omdb.ratings_dict.rotten_tomatoes.value) -%}
-            {%- endif -%}
-            {%- if item_data.item.tmdb and item_data.item.tmdb.rating_display -%}
-              {%- set _ = rating_parts.append('TMDb: ' ~ item_data.item.tmdb.rating_display ~ '/10') -%}
-            {%- endif -%}
-            {%- if rating_parts|length > 0 -%}
-              \n⭐ {{ rating_parts | join(' • ') }}
-            {%- endif %}",
-
-          "inline": false
-        }
+          "name": {{ field.name | truncate(256, True, '...') | tojson }},
+          "value": {{ (field.value or "Upgraded") | truncate(1024, True, '...') | tojson }},
+          "inline": {{ "true" if field.inline else "false" }}
+        }{% if not loop.last %},{% endif %}
         {% endfor %}
+      ],
 
-        {% if upgraded_items|length > 8 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional Movie Upgrades",
-          "value": "And {{ upgraded_items|length - 8 }} more movies upgraded...",
-          "inline": false
-        }
-        {% endif %}
-      ]
+      "footer": {
+        "text": {{ ("Jellyfin" ~
+          ((" • " ~ upgraded_items[0].item.server_name) if upgraded_items[0].item.server_name else "") ~
+          (" • IMDb via OMDb" if has_omdb else "") ~
+          (" • TheTVDB" if has_tvdb else "") ~
+          (" • TMDb" if has_tmdb else "")
+        ) | tojson }},
+        "icon_url": {{ jellyfin_icon_url | tojson }}
+      },
+
+      "timestamp": {{ timestamp | tojson }}
     }
-
-    {% elif category == 'tv' %}
-    {
-      "title": "⬆️ TV Content Upgraded ({{ total_items }})",
-      "description": "The following TV content has been upgraded in Jellyfin:",
-      "color": {{ color }},
-
-      "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {% for item_data in upgraded_items[:8] %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "📺 {% if item_data.item.item_type == 'Episode' -%}
-              {{ item_data.item.series_name }} - {{ item_data.item.name }}
-            {%- else -%}
-              {{ item_data.item.name }}
-            {%- endif %}",
-
-          "value": "
-            {%- if item_data.item.item_type == 'Episode' -%}
-              S{{ '%02d'|format(item_data.item.season_number or 0) }}E{{ '%02d'|format(item_data.item.episode_number or 0) }}
-            {%- endif -%}
-
-            {%- if item_data.changes and item_data.changes|length > 0 -%}
-              \n**Upgrades:**
-              {%- for change in item_data.changes[:2] %}
-                \n• {{ change.old_value or 'Unknown' }} → **{{ change.new_value or 'Unknown' }}**
-              {%- endfor -%}
-              {%- if item_data.changes|length > 2 %} (+{{ item_data.changes|length - 2 }} more){% endif -%}
-            {%- endif -%}
-
-            {%- if item_data.item.video_height -%}
-              \n📐 Now: {{ item_data.item.video_height }}p
-              {%- if item_data.item.video_range and item_data.item.video_range != 'SDR' %} {{ item_data.item.video_range }}{% endif -%}
-            {%- endif -%}
-
-            {#
-              TV ratings inline
-              -----------------
-            #}
-            {%- set rating_parts = [] -%}
-            {%- if item_data.item.tvdb and item_data.item.tvdb.rating -%}
-              {%- set _ = rating_parts.append('TVDb: ' ~ item_data.item.tvdb.rating) -%}
-            {%- endif -%}
-            {%- if item_data.item.omdb and item_data.item.omdb.imdb_rating and item_data.item.omdb.imdb_rating != 'N/A' -%}
-              {%- set _ = rating_parts.append('IMDb: ' ~ item_data.item.omdb.imdb_rating) -%}
-            {%- endif -%}
-            {%- if rating_parts|length > 0 -%}
-              \n⭐ {{ rating_parts | join(' • ') }}
-            {%- endif %}",
-
-          "inline": false
-        }
-        {% endfor %}
-
-        {% if upgraded_items|length > 8 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional TV Upgrades",
-          "value": "And {{ upgraded_items|length - 8 }} more TV items upgraded...",
-          "inline": false
-        }
-        {% endif %}
-      ]
-    }
-
-    {% elif category == 'music' %}
-    {
-      "title": "⬆️ Music Upgraded ({{ total_items }})",
-      "description": "The following music has been upgraded in Jellyfin:",
-      "color": {{ color }},
-
-      "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {% for item_data in upgraded_items[:10] %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "🎵 {{ item_data.item.name }}",
-
-          "value": "
-            {%- if item_data.item.album %}Album: {{ item_data.item.album }}\n{% endif -%}
-            {%- if item_data.item.artists %}Artist: {{ item_data.item.artists | join(', ') }}\n{% endif -%}
-
-            {%- if item_data.changes and item_data.changes|length > 0 -%}
-              **Upgrades:**
-              {%- for change in item_data.changes[:1] %}
-                \n• {{ change.old_value or 'Unknown' }} → **{{ change.new_value or 'Unknown' }}**
-              {%- endfor -%}
-            {%- endif -%}
-
-            {%- if item_data.item.audio_codec -%}
-              \n🔊 Now: {{ item_data.item.audio_codec|upper }}
-              {%- if item_data.item.audio_bitrate %} @ {{ (item_data.item.audio_bitrate / 1000)|round(0) }} kbps{% endif -%}
-            {%- endif %}",
-
-          "inline": true
-        }
-        {% endfor %}
-
-        {% if upgraded_items|length > 10 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional Music Upgrades",
-          "value": "And {{ upgraded_items|length - 10 }} more music items upgraded...",
-          "inline": false
-        }
-        {% endif %}
-      ]
-    }
-
-    {% else %}
-    {
-      "title": "⬆️ Items Upgraded ({{ total_items }})",
-      "description": "The following items have been upgraded in Jellyfin:",
-      "color": {{ color }},
-
-      "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {% for item_data in upgraded_items[:15] %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
-        {
-          "name": "{{ item_data.item.item_type }}: {{ item_data.item.name }}",
-
-          "value": "
-            {%- if item_data.changes and item_data.changes|length > 0 -%}
-              Upgraded: {{ item_data.changes[0].old_value or 'Unknown' }} → **{{ item_data.changes[0].new_value or 'Unknown' }}**
-            {%- else -%}
-              Item upgraded
-            {%- endif %}",
-
-          "inline": true
-        }
-        {% endfor %}
-
-        {% if upgraded_items|length > 15 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional Upgrades",
-          "value": "And {{ upgraded_items|length - 15 }} more items upgraded...",
-          "inline": false
-        }
-        {% endif %}
-      ]
-    }
-    {% endif %}
-    ,
-
-    "footer": {
-      "text": "Jellyfin
-        {%- if upgraded_items[0].item.server_name %} • {{ upgraded_items[0].item.server_name }}{% endif %}
-        {%- set has_omdb = upgraded_items | selectattr('item.omdb') | list | length > 0 -%}
-        {%- set has_tvdb = upgraded_items | selectattr('item.tvdb') | list | length > 0 -%}
-        {%- set has_tmdb = upgraded_items | selectattr('item.tmdb') | list | length > 0 -%}
-        {%- if has_omdb %} • IMDb via OMDb{% endif -%}
-        {%- if has_tvdb %} • TheTVDB{% endif -%}
-        {%- if has_tmdb %} • TMDb{% endif %}",
-      "icon_url": {{ (jellyfin_url ~ "/web/favicon.ico") | tojson }}
-    },
-
-    "timestamp": {{ timestamp | tojson }}
   ]
 }

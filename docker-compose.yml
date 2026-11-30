@@ -8,7 +8,8 @@ services:
     container_name: jellynouncer
     restart: unless-stopped
     
-    # Port mappings for both services
+    # Port mappings for both services. PORT, WEB_PORT and SSL_PORT choose the host ports; inside the
+    # container the services always listen on 1984, 1985 and 9000.
     ports:
       - "${PORT:-1984}:1984"      # Webhook service
       - "${WEB_PORT:-1985}:1985"  # Web interface (HTTP)
@@ -57,11 +58,6 @@ services:
       - OMDB_API_KEY=${OMDB_API_KEY:-}
       - TMDB_API_KEY=${TMDB_API_KEY:-}
       - TVDB_API_KEY=${TVDB_API_KEY:-}
-      
-      # === Server Configuration ===
-      - HOST=${HOST:-0.0.0.0}
-      - PORT=${PORT:-1984}
-      - WEB_PORT=${WEB_PORT:-1985}
       
       # === Web Interface Configuration ===
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}  # Auto-generated if not provided

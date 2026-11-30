@@ -2,17 +2,16 @@
 """
 Backup Manager for Jellynouncer
 
-This module provides automated backup and restore functionality for:
-- Configuration files (config.json)
-- Database files (jellynouncer.db)
+Creates, lists, restores and deletes backups of:
+- Configuration files (the config directory)
+- Databases (the item database and the web interface database)
 - Template files
 - SSL certificates
+- Log files
 
-Features:
-- Scheduled automatic backups
-- Manual backup/restore via API
-- Compression and encryption options
-- Retention policies
+A backup is a .tar.gz archive, or a plain directory when compression is off, in the backup directory, named
+jellynouncer_backup_<type>_<YYYYmmdd_HHMMSS>. A schedule creates them automatically, and old ones are pruned by
+age and count.
 
 Author: Mark Newton
 Project: Jellynouncer
@@ -20,615 +19,312 @@ Version: 1.0.0
 License: MIT
 """
 
-import os
-import json
-import shutil
-import tarfile
 import asyncio
+import json
+import re
+import shutil
+import sqlite3
+import tarfile
+import tempfile
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Any
-import hashlib
-import aiofiles
-import aiosqlite
+from typing import Any, Dict, Iterable, List, Optional
+
+from jellynouncer.config_models import BackupConfig
 from jellynouncer.utils import get_logger
 
 logger = get_logger("jellynouncer.backup")
 
+COMPONENTS = ("config", "database", "templates", "ssl", "logs")
+
+# A backup's file or directory name; the type is manual, auto, pre-restore or test
+BACKUP_NAME = re.compile(r"jellynouncer_backup_([a-z-]+)_\d{8}_\d{6}(?:_\d+)?(?:\.tar\.gz)?")
+
+# Backups never pruned however old they are, newest first
+KEEP_NEWEST = 3
+
+
+@dataclass(frozen=True)
+class BackupPaths:
+    """Where each backed-up component lives."""
+    config_dir: Path
+    database: Path
+    web_database: Path
+    templates_dir: Path
+    ssl_dir: Path
+    logs_dir: Path
+
+
+def _size(path: Path) -> int:
+    """Bytes in a file, or in every file under a directory; 0 when the path does not exist."""
+    if path.is_file():
+        return path.stat().st_size
+    if path.is_dir():
+        return sum(item.stat().st_size for item in path.rglob("*") if item.is_file())
+    return 0
+
+
+def _copy_database(source: Path, target: Path) -> None:
+    """Copies a SQLite database with SQLite's backup API, which reads a consistent snapshot while other
+    connections write, and writes into a live database without replacing its file."""
+    with closing(sqlite3.connect(source)) as source_db, closing(sqlite3.connect(target)) as target_db:
+        source_db.backup(target_db)
+
 
 class BackupManager:
-    """Manages backup and restore operations for Jellynouncer"""
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize backup manager with configuration
-        
-        Args:
-            config: Backup configuration dictionary
-        """
-        self.config = config or {}
-        
-        # Log the config we received for debugging
-        logger.info(f"BackupManager initialized with config: {self.config}")
-        logger.info(f"Config has enabled: {self.config.get('enabled')}, schedule: {self.config.get('schedule')}")
-        
-        # Default configuration
-        self.backup_dir = Path(self.config.get("backup_dir", "data/backups"))
-        self.max_backups = self.config.get("max_backups", 10)
-        self.backup_schedule = self.config.get("schedule", "daily")  # daily, weekly, hourly
-        self.backup_time = self.config.get("backup_time", "02:00")  # 2 AM default
-        self.retention_days = self.config.get("retention_days", 30)
-        self.compress = self.config.get("compress", True)
-        self.include_logs = self.config.get("include_logs", False)
-        
-        # Components to backup
-        self.backup_components = {
-            "config": self.config.get("backup_config", True),
-            "database": self.config.get("backup_database", True),
-            "templates": self.config.get("backup_templates", True),
-            "ssl": self.config.get("backup_ssl", False),
-            "logs": self.config.get("backup_logs", False)
-        }
-        
-        # Ensure backup directory exists
+    """Creates, restores and prunes backups, and runs the backup schedule."""
+
+    def __init__(self, settings: BackupConfig, paths: BackupPaths):
+        self.paths = paths
+        self.scheduler_task: Optional[asyncio.Task] = None
+        self.apply_settings(settings)
+
+    def apply_settings(self, settings: BackupConfig) -> None:
+        """Takes new backup settings; start_scheduler then applies the schedule."""
+        self.settings = settings
+        self.backup_dir = Path(settings.backup_dir)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Track scheduled task
-        self.scheduler_task = None
-        
-        logger.info(f"Backup manager initialized with directory: {self.backup_dir}")
-        logger.info(f"Backup schedule: {self.backup_schedule} at {self.backup_time}")
-        logger.info(f"Retention: {self.retention_days} days, max {self.max_backups} backups")
-    
-    async def start_scheduler(self):
-        """Start the automatic backup scheduler"""
-        if self.backup_schedule == "disabled":
-            logger.info("Automatic backups are disabled")
-            return
-        
-        self.scheduler_task = asyncio.create_task(self._backup_scheduler())
-        logger.info("Backup scheduler started")
-    
-    async def stop_scheduler(self):
-        """Stop the automatic backup scheduler"""
+
+    def enabled_components(self) -> List[str]:
+        """The components the settings include in a backup."""
+        included = {
+            "config": self.settings.backup_config,
+            "database": self.settings.backup_database,
+            "templates": self.settings.backup_templates,
+            "ssl": self.settings.backup_ssl,
+            "logs": self.settings.backup_logs,
+        }
+        return [name for name in COMPONENTS if included[name]]
+
+    def _component_sources(self, component: str) -> List[Path]:
+        if component == "database":
+            return [self.paths.database, self.paths.web_database]
+        return [{"config": self.paths.config_dir, "templates": self.paths.templates_dir,
+                 "ssl": self.paths.ssl_dir, "logs": self.paths.logs_dir}[component]]
+
+    def estimated_size(self) -> int:
+        """Bytes the enabled components occupy now."""
+        return sum(_size(path) for component in self.enabled_components() for path in self._component_sources(component))
+
+    # ==================== Schedule ====================
+
+    def next_backup_time(self, now: Optional[datetime] = None) -> datetime:
+        """When the schedule next runs, in local time: on the next hour for hourly, at backup_time for daily,
+        and at backup_time on Sunday for weekly."""
+        now = now or datetime.now()
+        if self.settings.schedule == "hourly":
+            return (now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)).astimezone()
+        hour, minute = map(int, self.settings.backup_time.split(":"))
+        candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if self.settings.schedule == "weekly":
+            candidate += timedelta(days=(6 - now.weekday()) % 7)
+            if candidate <= now:
+                candidate += timedelta(days=7)
+        elif candidate <= now:
+            candidate += timedelta(days=1)
+        return candidate.astimezone()
+
+    def is_scheduled(self) -> bool:
+        """Whether automatic backups run."""
+        return self.settings.enabled and self.settings.schedule != "disabled"
+
+    async def start_scheduler(self) -> None:
+        """Starts automatic backups when they are scheduled, replacing any running schedule."""
+        await self.stop_scheduler()
+        if self.is_scheduled():
+            self.scheduler_task = asyncio.create_task(self._backup_scheduler())
+            logger.info(f"Backup scheduler started ({self.settings.schedule})")
+        else:
+            logger.info("Automatic backups are off")
+
+    async def stop_scheduler(self) -> None:
+        """Stops automatic backups."""
         if self.scheduler_task:
             self.scheduler_task.cancel()
             try:
                 await self.scheduler_task
             except asyncio.CancelledError:
                 pass
-            logger.info("Backup scheduler stopped")
-    
-    async def _backup_scheduler(self):
-        """Background task that runs scheduled backups"""
+            self.scheduler_task = None
+
+    async def _backup_scheduler(self) -> None:
         while True:
+            next_run = self.next_backup_time()
+            logger.info(f"Next backup scheduled for {next_run.isoformat()}")
+            await asyncio.sleep(max((next_run - datetime.now().astimezone()).total_seconds(), 0))
             try:
-                # Calculate next backup time
-                next_backup = self._calculate_next_backup()
-                wait_seconds = (next_backup - datetime.now(timezone.utc)).total_seconds()
-                
-                if wait_seconds > 0:
-                    logger.info(f"Next backup scheduled for {next_backup} ({wait_seconds/3600:.1f} hours)")
-                    await asyncio.sleep(wait_seconds)
-                
-                # Perform backup
-                logger.info("Starting scheduled backup...")
-                backup_path = await self.create_backup(auto=True)
-                logger.info(f"Scheduled backup completed: {backup_path}")
-                
-                # Clean old backups
+                backup = await self.create_backup(kind="auto")
+                logger.info(f"Scheduled backup completed: {backup['filename']}")
                 await self.cleanup_old_backups()
-                
-            except asyncio.CancelledError:
-                break
             except Exception as e:
                 logger.error(f"Scheduled backup failed: {e}", exc_info=True)
-                # Wait before retry
-                await asyncio.sleep(3600)  # 1 hour
-    
-    def _calculate_next_backup(self) -> datetime:
-        """Calculate the next backup time based on schedule"""
-        now = datetime.now(timezone.utc)
-        
-        if self.backup_schedule == "hourly":
-            # Next hour
-            next_time = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-        
-        elif self.backup_schedule == "daily":
-            # Parse backup time (HH:MM)
-            hour, minute = map(int, self.backup_time.split(":"))
-            next_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            
-            # If time has passed today, schedule for tomorrow
-            if next_time <= now:
-                next_time += timedelta(days=1)
-        
-        elif self.backup_schedule == "weekly":
-            # Weekly on Sunday at specified time
-            hour, minute = map(int, self.backup_time.split(":"))
-            days_until_sunday = (6 - now.weekday()) % 7
-            if days_until_sunday == 0 and now.hour >= hour:
-                days_until_sunday = 7
-            
-            next_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            next_time += timedelta(days=days_until_sunday)
-        
-        else:
-            # Default to daily
-            next_time = now + timedelta(days=1)
-        
-        return next_time
-    
-    async def create_backup(self, auto: bool = False) -> str:
-        """
-        Create a backup of all configured components
-        
-        Args:
-            auto: Whether this is an automatic scheduled backup
-            
-        Returns:
-            Path to the created backup file
-        """
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_type = "auto" if auto else "manual"
-        backup_name = f"jellynouncer_backup_{backup_type}_{timestamp}"
-        
-        # Create temporary directory for staging
-        temp_dir = self.backup_dir / f"temp_{timestamp}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        
-        try:
-            # Backup configuration
-            if self.backup_components["config"]:
-                await self._backup_config(temp_dir)
-            
-            # Backup database
-            if self.backup_components["database"]:
-                await self._backup_database(temp_dir)
-            
-            # Backup templates
-            if self.backup_components["templates"]:
-                await self._backup_templates(temp_dir)
-            
-            # Backup SSL certificates
-            if self.backup_components["ssl"]:
-                await self._backup_ssl(temp_dir)
-            
-            # Backup logs
-            if self.backup_components["logs"]:
-                await self._backup_logs(temp_dir)
-            
-            # Create metadata file
-            await self._create_metadata(temp_dir, backup_type)
-            
-            # Create archive
-            if self.compress:
-                archive_path = self.backup_dir / f"{backup_name}.tar.gz"
-                await self._create_archive(temp_dir, archive_path, compress=True)
-            else:
-                archive_path = self.backup_dir / backup_name
-                shutil.move(str(temp_dir), str(archive_path))
-            
-            logger.info(f"Backup created: {archive_path}")
-            return str(archive_path)
-            
-        finally:
-            # Clean up temp directory
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir)
-    
-    async def _backup_config(self, dest_dir: Path):
-        """Backup configuration files"""
-        config_dir = Path("config")
-        if config_dir.exists():
-            dest_config = dest_dir / "config"
-            shutil.copytree(config_dir, dest_config)
-            logger.debug("Configuration files backed up")
-    
-    async def _backup_database(self, dest_dir: Path):
-        """Backup database with proper locking"""
-        db_path = Path("data/jellynouncer.db")
-        if db_path.exists():
-            dest_db = dest_dir / "database"
-            dest_db.mkdir(exist_ok=True)
-            
-            # Use SQLite backup API for consistency
-            async with aiosqlite.connect(db_path) as source_db:
-                async with aiosqlite.connect(dest_db / "jellynouncer.db") as dest_conn:
-                    await source_db.backup(dest_conn)
-            
-            # Also backup WAL and SHM files if they exist
-            for ext in [".wal", ".shm"]:
-                wal_file = Path(str(db_path) + ext)
-                if wal_file.exists():
-                    shutil.copy2(wal_file, dest_db / wal_file.name)
-            
-            logger.debug("Database backed up")
-    
-    async def _backup_templates(self, dest_dir: Path):
-        """Backup template files"""
-        templates_dir = Path("templates")
-        if templates_dir.exists():
-            dest_templates = dest_dir / "templates"
-            shutil.copytree(templates_dir, dest_templates)
-            logger.debug("Templates backed up")
-    
-    async def _backup_ssl(self, dest_dir: Path):
-        """Backup SSL certificates"""
-        ssl_dir = Path("data/ssl")
-        if ssl_dir.exists():
-            dest_ssl = dest_dir / "ssl"
-            shutil.copytree(ssl_dir, dest_ssl)
-            logger.debug("SSL certificates backed up")
-    
-    async def _backup_logs(self, dest_dir: Path):
-        """Backup log files"""
-        logs_dir = Path("logs")
-        if logs_dir.exists():
-            dest_logs = dest_dir / "logs"
-            shutil.copytree(logs_dir, dest_logs)
-            logger.debug("Log files backed up")
-    
-    async def _create_metadata(self, backup_dir: Path, backup_type: str):
-        """Create backup metadata file"""
-        metadata = {
-            "version": "1.0.0",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "type": backup_type,
-            "components": self.backup_components,
-            "files": []
+                await asyncio.sleep(3600)
+
+    # ==================== Backups ====================
+
+    def backup_path(self, filename: str) -> Path:
+        """The backup with this name in the backup directory. Raises ValueError for any other kind of name and
+        FileNotFoundError when there is no such backup."""
+        if not BACKUP_NAME.fullmatch(filename):
+            raise ValueError(f"Not a backup name: {filename}")
+        path = self.backup_dir / filename
+        if not path.exists():
+            raise FileNotFoundError(filename)
+        return path
+
+    def _describe(self, path: Path) -> Dict[str, Any]:
+        return {
+            "filename": path.name,
+            "size": _size(path),
+            "created_at": datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(),
+            "type": BACKUP_NAME.fullmatch(path.name).group(1),
+            "compressed": path.is_file(),
         }
-        
-        # List all files in backup with checksums
-        for root, dirs, files in os.walk(backup_dir):
-            for file in files:
-                file_path = Path(root) / file
-                relative_path = file_path.relative_to(backup_dir)
-                
-                # Calculate checksum
-                with open(file_path, 'rb') as f:
-                    checksum = hashlib.sha256(f.read()).hexdigest()
-                
-                metadata["files"].append({
-                    "path": str(relative_path),
-                    "size": file_path.stat().st_size,
-                    "checksum": checksum
-                })
-        
-        # Save metadata
-        metadata_path = backup_dir / "backup_metadata.json"
-        async with aiofiles.open(metadata_path, 'w') as f:
-            await f.write(json.dumps(metadata, indent=2))
-    
-    async def _create_archive(self, source_dir: Path, archive_path: Path, compress: bool = True):
-        """Create tar archive from directory"""
-        mode = "w:gz" if compress else "w"
-        
-        with tarfile.open(archive_path, mode) as tar:
-            tar.add(source_dir, arcname=archive_path.stem)
-    
-    async def restore_backup(self, backup_path: str, components: Optional[List[str]] = None) -> Dict[str, Any]:
-        """
-        Restore from a backup file
-        
-        Args:
-            backup_path: Path to backup file
-            components: List of components to restore (None = all)
-            
-        Returns:
-            Dictionary with restore results
-        """
-        backup_file = Path(backup_path)
-        if not backup_file.exists():
-            raise FileNotFoundError(f"Backup file not found: {backup_path}")
-        
-        # Extract to temporary directory
-        temp_dir = self.backup_dir / f"restore_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        
-        results = {
-            "success": True,
-            "restored": [],
-            "errors": []
-        }
-        
-        try:
-            # Extract archive safely
-            if backup_file.suffix == ".gz":
-                with tarfile.open(backup_file, "r:gz") as tar:
-                    # Safely extract each member after validation
-                    for member in tar.getmembers():
-                        # Check for path traversal attempts
-                        if os.path.isabs(member.name) or ".." in member.name:
-                            logger.warning(f"Skipping potentially unsafe tar member: {member.name}")
-                            continue
-                        # Ensure the extraction path is within temp_dir
-                        member_path = temp_dir / member.name
-                        if not str(member_path.resolve()).startswith(str(temp_dir.resolve())):
-                            logger.warning(f"Skipping tar member outside destination: {member.name}")
-                            continue
-                        tar.extract(member, temp_dir)
-            elif backup_file.suffix == ".tar":
-                with tarfile.open(backup_file, "r") as tar:
-                    # Safely extract each member after validation
-                    for member in tar.getmembers():
-                        # Check for path traversal attempts
-                        if os.path.isabs(member.name) or ".." in member.name:
-                            logger.warning(f"Skipping potentially unsafe tar member: {member.name}")
-                            continue
-                        # Ensure the extraction path is within temp_dir
-                        member_path = temp_dir / member.name
-                        if not str(member_path.resolve()).startswith(str(temp_dir.resolve())):
-                            logger.warning(f"Skipping tar member outside destination: {member.name}")
-                            continue
-                        tar.extract(member, temp_dir)
-            else:
-                # Assume it's a directory
-                shutil.copytree(backup_file, temp_dir / backup_file.name)
-            
-            # Find extracted backup directory
-            backup_dirs = list(temp_dir.glob("*"))
-            if not backup_dirs:
-                raise ValueError("Invalid backup archive structure")
-            
-            extracted_dir = backup_dirs[0]
-            
-            # Read metadata
-            metadata_path = extracted_dir / "backup_metadata.json"
-            if metadata_path.exists():
-                with open(metadata_path, 'r') as f:
-                    metadata = json.load(f)
-            else:
-                metadata = {}
-            
-            # Determine what to restore
-            if components is None:
-                components = ["config", "database", "templates", "ssl", "logs"]
-            
-            # Restore each component
-            for component in components:
-                try:
-                    if component == "config" and (extracted_dir / "config").exists():
-                        await self._restore_config(extracted_dir / "config")
-                        results["restored"].append("config")
-                    
-                    elif component == "database" and (extracted_dir / "database").exists():
-                        await self._restore_database(extracted_dir / "database")
-                        results["restored"].append("database")
-                    
-                    elif component == "templates" and (extracted_dir / "templates").exists():
-                        await self._restore_templates(extracted_dir / "templates")
-                        results["restored"].append("templates")
-                    
-                    elif component == "ssl" and (extracted_dir / "ssl").exists():
-                        await self._restore_ssl(extracted_dir / "ssl")
-                        results["restored"].append("ssl")
-                    
-                    elif component == "logs" and (extracted_dir / "logs").exists():
-                        await self._restore_logs(extracted_dir / "logs")
-                        results["restored"].append("logs")
-                    
-                except Exception as e:
-                    results["errors"].append(f"Failed to restore {component}: {str(e)}")
-                    results["success"] = False
-            
-            logger.info(f"Restore completed: {results}")
-            return results
-            
-        finally:
-            # Clean up temp directory
-            if temp_dir.exists():
-                shutil.rmtree(temp_dir)
-    
-    async def _restore_config(self, source_dir: Path):
-        """Restore configuration files"""
-        dest_dir = Path("config")
-        
-        # Backup existing config first
-        if dest_dir.exists():
-            backup_dir = dest_dir.parent / f"config_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
-            shutil.move(str(dest_dir), str(backup_dir))
-        
-        # Copy restored config
-        shutil.copytree(source_dir, dest_dir)
-        logger.info("Configuration restored")
-    
-    async def _restore_database(self, source_dir: Path):
-        """Restore database"""
-        db_path = Path("data/jellynouncer.db")
-        
-        # Backup existing database first
-        if db_path.exists():
-            backup_path = db_path.parent / f"jellynouncer_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.db"
-            shutil.copy2(db_path, backup_path)
-        
-        # Copy restored database
-        source_db = source_dir / "jellynouncer.db"
-        if source_db.exists():
-            shutil.copy2(source_db, db_path)
-            
-            # Also restore WAL and SHM files if they exist
-            for ext in [".wal", ".shm"]:
-                source_file = source_dir / f"jellynouncer.db{ext}"
-                if source_file.exists():
-                    shutil.copy2(source_file, Path(str(db_path) + ext))
-        
-        logger.info("Database restored")
-    
-    async def _restore_templates(self, source_dir: Path):
-        """Restore template files"""
-        dest_dir = Path("templates")
-        
-        # Backup existing templates first
-        if dest_dir.exists():
-            backup_dir = dest_dir.parent / f"templates_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
-            shutil.move(str(dest_dir), str(backup_dir))
-        
-        # Copy restored templates
-        shutil.copytree(source_dir, dest_dir)
-        logger.info("Templates restored")
-    
-    async def _restore_ssl(self, source_dir: Path):
-        """Restore SSL certificates"""
-        dest_dir = Path("data/ssl")
-        
-        # Backup existing SSL files first
-        if dest_dir.exists():
-            backup_dir = dest_dir.parent / f"ssl_backup_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
-            shutil.move(str(dest_dir), str(backup_dir))
-        
-        # Copy restored SSL files
-        shutil.copytree(source_dir, dest_dir)
-        logger.info("SSL certificates restored")
-    
-    async def _restore_logs(self, source_dir: Path):
-        """Restore log files"""
-        dest_dir = Path("logs")
-        
-        # Don't backup existing logs, just merge
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Copy restored logs with timestamp suffix to avoid overwriting
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        for log_file in source_dir.glob("*"):
-            if log_file.is_file():
-                dest_file = dest_dir / f"{log_file.stem}_restored_{timestamp}{log_file.suffix}"
-                shutil.copy2(log_file, dest_file)
-        
-        logger.info("Log files restored")
-    
+
     async def list_backups(self) -> List[Dict[str, Any]]:
-        """List all available backups"""
-        backups = []
-        
-        for backup_file in self.backup_dir.glob("jellynouncer_backup_*"):
-            try:
-                stat = backup_file.stat()
-                
-                # Parse backup name for type and timestamp
-                parts = backup_file.stem.split("_")
-                backup_type = parts[2] if len(parts) > 2 else "unknown"
-                
-                backup_info = {
-                    "filename": backup_file.name,
-                    "path": str(backup_file),
-                    "size": stat.st_size,
-                    "created": datetime.fromtimestamp(stat.st_ctime, timezone.utc).isoformat(),
-                    "type": backup_type,
-                    "compressed": backup_file.suffix == ".gz"
-                }
-                
-                # Try to read metadata if it's accessible
-                if backup_file.is_dir():
-                    metadata_path = backup_file / "backup_metadata.json"
-                    if metadata_path.exists():
-                        with open(metadata_path, 'r') as f:
-                            metadata = json.load(f)
-                            backup_info["metadata"] = metadata
-                
-                backups.append(backup_info)
-                
-            except Exception as e:
-                logger.warning(f"Could not read backup info for {backup_file}: {e}")
-        
-        # Sort by creation time, newest first
-        backups.sort(key=lambda x: x["created"], reverse=True)
-        
-        return backups
-    
-    async def get_statistics(self) -> Dict[str, Any]:
-        """Get backup system statistics"""
-        try:
-            backups = await self.list_backups()
-            
-            # Calculate total size
-            total_size = sum(b.get("size", 0) for b in backups)
-            
-            # Get latest backup info
-            latest_backup = backups[0] if backups else None
-            
-            # Calculate next scheduled backup
-            next_backup = None
-            enabled = self.config.get("enabled", False)
-            schedule = self.config.get("schedule", "daily")
-            if enabled and schedule != "manual":
-                next_backup = self._calculate_next_backup().isoformat()
-            
-            return {
-                "total_backups": len(backups),
-                "total_size": total_size,
-                "latest_backup": {
-                    "filename": latest_backup.get("filename"),
-                    "created": latest_backup.get("created"),
-                    "size": latest_backup.get("size"),
-                    "type": latest_backup.get("type")
-                } if latest_backup else None,
-                "next_scheduled": next_backup,
-                "retention_days": self.retention_days,
-                "max_backups": self.max_backups,
-                "backup_directory": str(self.backup_dir),
-                "schedule": schedule,
-                "enabled": enabled
-            }
-        except Exception as e:
-            logger.error(f"Failed to get backup statistics: {e}")
-            return {
-                "error": str(e),
-                "enabled": self.config.get("enabled", False),
-                "backup_directory": str(self.backup_dir)
-            }
-    
-    async def cleanup_old_backups(self):
-        """Remove old backups based on retention policy"""
-        cutoff_date = datetime.now(timezone.utc) - timedelta(days=self.retention_days)
-        backups = await self.list_backups()
-        
-        # Keep at least min_backups regardless of age
-        min_backups = 3
-        
-        removed = []
-        for i, backup in enumerate(backups):
-            # Skip if within minimum count
-            if i < min_backups:
-                continue
-            
-            # Skip if within max_backups limit
-            if i < self.max_backups:
-                # Check age
-                created = datetime.fromisoformat(backup["created"])
-                if created > cutoff_date:
+        """Every backup in the backup directory, newest first."""
+        backups = [self._describe(path) for path in self.backup_dir.iterdir() if BACKUP_NAME.fullmatch(path.name)]
+        return sorted(backups, key=lambda backup: backup["created_at"], reverse=True)
+
+    async def create_backup(self, kind: str = "manual", description: str = "",
+                            components: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+        """Writes a backup of the given components, or of the enabled ones, and returns its listing."""
+        wanted = set(self.enabled_components() if components is None else components)
+        return await asyncio.to_thread(self._create_backup, kind, description,
+                                       [name for name in COMPONENTS if name in wanted])
+
+    def _create_backup(self, kind: str, description: str, components: List[str]) -> Dict[str, Any]:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = f"jellynouncer_backup_{kind}_{stamp}"
+        counter = 1
+        while (self.backup_dir / name).exists() or (self.backup_dir / f"{name}.tar.gz").exists():
+            counter += 1
+            name = f"jellynouncer_backup_{kind}_{stamp}_{counter}"
+
+        with tempfile.TemporaryDirectory(dir=self.backup_dir) as work:
+            staging = Path(work) / name
+            staging.mkdir()
+            for component in components:
+                if component == "database":
+                    (staging / "database").mkdir()
+                    for database in self._component_sources("database"):
+                        if database.exists():
+                            _copy_database(database, staging / "database" / database.name)
+                else:
+                    source = self._component_sources(component)[0]
+                    if source.exists():
+                        shutil.copytree(source, staging / component)
+            metadata = {"created_at": datetime.now().astimezone().isoformat(), "type": kind,
+                        "description": description, "components": components}
+            (staging / "backup_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+            if self.settings.compress:
+                target = self.backup_dir / f"{name}.tar.gz"
+                with tarfile.open(target, "w:gz") as archive:
+                    archive.add(staging, arcname=name)
+            else:
+                target = self.backup_dir / name
+                shutil.move(str(staging), str(target))
+
+        logger.info(f"Backup created: {target.name}")
+        return self._describe(target)
+
+    async def restore_backup(self, filename: str, components: Iterable[str]) -> Dict[str, Any]:
+        """
+        Restores the given components from a backup in the backup directory.
+
+        Databases are written into the live database files with SQLite's backup API; the config, template, SSL
+        and log directories get the backup's files written over theirs, and keep files the backup lacks.
+
+        Returns:
+            {"success", "restored", "errors"}: the components restored and an error line for each that failed
+
+        Raises:
+            ValueError: for a name that is not a backup name, or an archive without a single top directory
+            FileNotFoundError: when there is no such backup
+        """
+        path = self.backup_path(filename)
+        wanted = set(components)
+        return await asyncio.to_thread(self._restore_backup, path, [name for name in COMPONENTS if name in wanted])
+
+    def _restore_backup(self, path: Path, components: List[str]) -> Dict[str, Any]:
+        restored: List[str] = []
+        errors: List[str] = []
+        with tempfile.TemporaryDirectory(dir=self.backup_dir) as work:
+            if path.is_dir():
+                root = path
+            else:
+                with tarfile.open(path, "r:gz") as archive:
+                    archive.extractall(work, filter="data")
+                tops = [item for item in Path(work).iterdir() if item.is_dir()]
+                if len(tops) != 1:
+                    raise ValueError(f"{path.name} does not hold a single backup directory")
+                root = tops[0]
+
+            for component in components:
+                source = root / component
+                if not source.exists():
                     continue
-            
-            # Remove old backup
-            try:
-                backup_path = Path(backup["path"])
-                if backup_path.exists():
-                    if backup_path.is_dir():
-                        shutil.rmtree(backup_path)
+                try:
+                    if component == "database":
+                        for live in self._component_sources("database"):
+                            if (source / live.name).exists():
+                                live.parent.mkdir(parents=True, exist_ok=True)
+                                _copy_database(source / live.name, live)
                     else:
-                        backup_path.unlink()
-                    removed.append(backup["filename"])
-                    logger.info(f"Removed old backup: {backup['filename']}")
-            except Exception as e:
-                logger.error(f"Failed to remove backup {backup['filename']}: {e}")
-        
+                        target = self._component_sources(component)[0]
+                        target.mkdir(parents=True, exist_ok=True)
+                        shutil.copytree(source, target, dirs_exist_ok=True)
+                    restored.append(component)
+                except (OSError, sqlite3.Error) as e:
+                    errors.append(f"{component}: {e}")
+
+        logger.info(f"Restore from {path.name}: restored {restored}, errors {errors}")
+        return {"success": not errors, "restored": restored, "errors": errors}
+
+    async def delete_backup(self, filename: str) -> bool:
+        """Deletes a backup in the backup directory; False when there is none by that name. Raises ValueError
+        for a name that is not a backup name."""
+        try:
+            path = self.backup_path(filename)
+        except FileNotFoundError:
+            return False
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        logger.info(f"Backup deleted: {filename}")
+        return True
+
+    async def cleanup_old_backups(self) -> List[str]:
+        """Deletes the backups past max_backups and those older than retention_days, keeping the newest three
+        regardless; returns the deleted names."""
+        cutoff = datetime.now().astimezone() - timedelta(days=self.settings.retention_days)
+        removed = []
+        for position, backup in enumerate(await self.list_backups()):
+            if position < KEEP_NEWEST:
+                continue
+            if position < self.settings.max_backups and datetime.fromisoformat(backup["created_at"]) > cutoff:
+                continue
+            if await self.delete_backup(backup["filename"]):
+                removed.append(backup["filename"])
         if removed:
             logger.info(f"Cleaned up {len(removed)} old backups")
-        
         return removed
 
-
-# Global backup manager instance
-backup_manager = None
-
-
-def initialize_backup_manager(config: Optional[Dict[str, Any]] = None) -> BackupManager:
-    """Initialize the global backup manager"""
-    global backup_manager
-    backup_manager = BackupManager(config)
-    return backup_manager
-
-
-def get_backup_manager() -> Optional[BackupManager]:
-    """Get the global backup manager instance"""
-    return backup_manager
+    async def get_statistics(self) -> Dict[str, Any]:
+        """Counts, sizes, the newest backup and the next scheduled run."""
+        backups = await self.list_backups()
+        return {
+            "total_backups": len(backups),
+            "total_size": sum(backup["size"] for backup in backups),
+            "latest_backup": backups[0] if backups else None,
+            "next_scheduled": self.next_backup_time().isoformat() if self.is_scheduled() else None,
+            "retention_days": self.settings.retention_days,
+            "max_backups": self.settings.max_backups,
+            "backup_directory": str(self.backup_dir),
+            "schedule": self.settings.schedule,
+            "enabled": self.settings.enabled,
+        }

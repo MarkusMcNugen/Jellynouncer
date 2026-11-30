@@ -2,7 +2,10 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
 import withLifecycleLogging from '../utils/withLifecycleLogging'
-import { apiService } from '../services/api'
+import { apiService, errorMessage } from '../services/api'
+
+// The message an alert shows for a failed request: the server's explanation when there is one
+const failure = (error) => (error.response ? errorMessage(error.response.data) : error.message)
 import logger from '../services/logger'
 
 function Backups() {
@@ -44,13 +47,13 @@ function Backups() {
       logger.debug('Fetching backup data')
       
       // Fetch backup status
-      const statusResponse = await apiService.get('/backup/status')
+      const statusResponse = await apiService.get('/backup/status', { quiet: true })
       logger.debug('Backup status response:', statusResponse.data)
       setBackupStatus(statusResponse.data)
       setConfig(statusResponse.data.config || {})
       
       // Fetch backup list
-      const listResponse = await apiService.get('/backup/list')
+      const listResponse = await apiService.get('/backup/list', { quiet: true })
       logger.debug('Backup list response:', listResponse.data)
       setBackupList(listResponse.data.backups || [])
     } catch (error) {
@@ -72,14 +75,14 @@ function Backups() {
       setSaving(true)
       logger.debug('Saving backup configuration:', config)
       
-      await apiService.put('/backup/config', config)
+      await apiService.put('/backup/config', config, { quiet: true })
       logger.info('Backup configuration saved successfully')
       
       // Refresh status
       await fetchBackupData()
     } catch (error) {
       logger.error('Failed to save backup configuration:', error)
-      alert('Failed to save configuration: ' + (error.response?.data?.detail || error.message))
+      alert('Failed to save configuration: ' + failure(error))
     } finally {
       setSaving(false)
     }
@@ -93,7 +96,10 @@ function Backups() {
       const formData = new FormData()
       formData.append('description', createDescription || 'Manual backup')
       
-      const response = await apiService.post('/backup/create', formData)
+      const response = await apiService.post('/backup/create', formData, {
+        quiet: true,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
       logger.info('Backup created successfully:', response.data)
       
       alert('Backup created successfully: ' + response.data.backup.filename)
@@ -103,7 +109,7 @@ function Backups() {
       await fetchBackupData()
     } catch (error) {
       logger.error('Failed to create backup:', error)
-      alert('Failed to create backup: ' + (error.response?.data?.detail || error.message))
+      alert('Failed to create backup: ' + failure(error))
     } finally {
       setSaving(false)
     }
@@ -125,6 +131,7 @@ function Backups() {
       
       const components = Object.keys(restoreComponents).filter(key => restoreComponents[key])
       const response = await apiService.post(`/backup/restore/${selectedBackup}`, null, {
+        quiet: true,
         params: { components }
       })
       
@@ -135,7 +142,7 @@ function Backups() {
       await fetchBackupData()
     } catch (error) {
       logger.error('Failed to restore backup:', error)
-      alert('Failed to restore backup: ' + (error.response?.data?.detail || error.message))
+      alert('Failed to restore backup: ' + failure(error))
     } finally {
       setSaving(false)
     }
@@ -149,14 +156,14 @@ function Backups() {
     try {
       logger.debug('Deleting backup:', backupName)
       
-      await apiService.delete(`/backup/${backupName}`)
+      await apiService.delete(`/backup/${backupName}`, { quiet: true })
       logger.info('Backup deleted successfully')
       
       // Refresh list
       await fetchBackupData()
     } catch (error) {
       logger.error('Failed to delete backup:', error)
-      alert('Failed to delete backup: ' + (error.response?.data?.detail || error.message))
+      alert('Failed to delete backup: ' + failure(error))
     }
   }
   
@@ -165,13 +172,13 @@ function Backups() {
       setSaving(true)
       logger.debug('Testing backup system')
       
-      const response = await apiService.post('/backup/test')
+      const response = await apiService.post('/backup/test', null, { quiet: true })
       logger.info('Backup system test completed:', response.data)
       
       alert('Backup system test completed successfully!')
     } catch (error) {
       logger.error('Backup system test failed:', error)
-      alert('Backup system test failed: ' + (error.response?.data?.detail || error.message))
+      alert('Backup system test failed: ' + failure(error))
     } finally {
       setSaving(false)
     }

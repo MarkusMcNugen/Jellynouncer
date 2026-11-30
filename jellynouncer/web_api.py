@@ -78,7 +78,7 @@ except Exception as e:
 
 print("[WEB_API MODULE] Importing backup_manager...", flush=True)
 try:
-    from jellynouncer.backup_manager import BackupManager
+    from jellynouncer.backup_manager import BackupManager, BackupPaths
     print("[WEB_API MODULE] backup_manager imported successfully", flush=True)
 except Exception as e:
     print(f"[WEB_API MODULE] ERROR importing backup_manager: {e}", flush=True)
@@ -662,9 +662,14 @@ class WebInterfaceService:
             
             # Initialize backup manager with config
             self.logger.debug("Initializing backup manager...")
-            backup_config = self.config.backup.model_dump() if hasattr(self.config, 'backup') else {}
-            self.backup_manager = BackupManager(backup_config)
-            # BackupManager is initialized in __init__, start scheduler instead
+            self.backup_manager = BackupManager(self.config.backup, BackupPaths(
+                config_dir=Path("config"),
+                database=Path(self.config.database.path),
+                web_database=Path(WEB_DB_PATH),
+                templates_dir=Path(self.config.templates.directory),
+                ssl_dir=Path(self.config.server.data_dir) / "ssl",
+                logs_dir=Path(self.config.server.log_dir),
+            ))
             await self.backup_manager.start_scheduler()
             self.logger.debug("Backup manager initialized and scheduler started")
             
@@ -2714,115 +2719,46 @@ async def generate_self_signed_cert(
 
 # ==================== BACKUP ENDPOINTS ====================
 
+def backup_manager_or_503() -> BackupManager:
+    """The backup manager, or a 503 until it has started."""
+    if not web_service.backup_manager:
+        raise HTTPException(status_code=503, detail="Backup system not initialized")
+    return web_service.backup_manager
+
+
 @app.get("/api/backup/status")
 async def get_backup_status(current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Get backup system status and configuration"""
-    try:
-        # Debug logging
-        logger.debug(f"Getting backup status - backup_manager exists: {web_service.backup_manager is not None}")
-        logger.debug(f"Config object exists: {web_service.config is not None}")
-        if web_service.config:
-            logger.debug(f"Config has backup attr: {hasattr(web_service.config, 'backup')}")
-            if hasattr(web_service.config, 'backup'):
-                logger.debug(f"Backup config: {web_service.config.backup}")
-        
-        if not web_service.backup_manager:
-            logger.warning("Backup manager not initialized - returning disabled status")
-            return {"enabled": False, "message": "Backup system not initialized"}
-        
-        # Get current configuration
-        config = web_service.config.backup.model_dump() if hasattr(web_service.config, 'backup') else {}
-        logger.debug(f"Backup config retrieved: {config}")
-        logger.info(f"Backup config details - enabled: {config.get('enabled')}, schedule: {config.get('schedule')}, backup_dir: {config.get('backup_dir')}")
-        
-        # Get backup statistics
-        stats = await web_service.backup_manager.get_statistics()
-        
-        # Calculate estimated backup size
-        db_size = 0
-        config_size = 0
-        template_size = 0
-        
-        # Database size
-        db_path = Path("data/jellynouncer.db")
-        if db_path.exists():
-            db_size = db_path.stat().st_size
-            for ext in [".wal", ".shm"]:
-                wal_file = Path(str(db_path) + ext)
-                if wal_file.exists():
-                    db_size += wal_file.stat().st_size
-        
-        # Config size
-        config_path = Path("/app/config/config.json")
-        if not config_path.exists():
-            config_path = Path("config/config.json")
-        if config_path.exists():
-            config_size = config_path.stat().st_size
-        
-        # Templates size
-        template_dir = Path("/app/templates")
-        if not template_dir.exists():
-            template_dir = Path("templates")
-        if template_dir.exists():
-            template_size = sum(f.stat().st_size for f in template_dir.glob("*.j2"))
-        
-        estimated_size = db_size + config_size + template_size
-        
-        # The enabled field is IN the config, so we use it directly
-        response = {
-            "enabled": config.get("enabled", True),  # The enabled field from the backup config
-            "config": config,
-            "statistics": stats,
-            "estimated_size": estimated_size,
-            "estimated_size_mb": round(estimated_size / (1024 * 1024), 2),
-            "next_backup": stats.get("next_scheduled") if stats else None
-        }
-        
-        logger.info(f"Returning backup status response: enabled={response['enabled']}, has_config={bool(response['config'])}")
-        logger.debug(f"Full response structure: {json.dumps(response, default=str)}")
-        
-        return response
-    except Exception as e:
-        logger.error(f"Failed to get backup status: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Backup settings, statistics, and the size the enabled components occupy now"""
+    if not web_service.backup_manager:
+        return {"enabled": False, "message": "Backup system not initialized"}
+    manager = web_service.backup_manager
+    statistics = await manager.get_statistics()
+    estimated_size = await asyncio.to_thread(manager.estimated_size)
+    return {
+        "enabled": manager.settings.enabled,
+        "config": manager.settings.model_dump(),
+        "statistics": statistics,
+        "estimated_size": estimated_size,
+        "estimated_size_mb": round(estimated_size / (1024 * 1024), 2),
+        "next_backup": statistics["next_scheduled"],
+    }
+
 
 @app.get("/api/backup/list")
 async def list_backups(current_user: Optional[Dict] = Depends(check_auth_required)):
-    """List all available backups"""
-    try:
-        if not web_service.backup_manager:
-            raise HTTPException(status_code=503, detail="Backup system not initialized")
-        
-        backups = await web_service.backup_manager.list_backups()
-        return {"backups": backups}
-    except Exception as e:
-        logger.error(f"Failed to list backups: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Every backup, newest first"""
+    return {"backups": await backup_manager_or_503().list_backups()}
+
 
 @app.post("/api/backup/create")
 async def create_backup(
     description: str = Form(default="Manual backup"),
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Manually create a backup"""
-    try:
-        if not web_service.backup_manager:
-            raise HTTPException(status_code=503, detail="Backup system not initialized")
-        
-        # Create backup
-        backup_info = await web_service.backup_manager.create_backup(
-            backup_type="manual",
-            description=description
-        )
-        
-        return {
-            "success": True,
-            "backup": backup_info,
-            "message": f"Backup created successfully: {backup_info['filename']}"
-        }
-    except Exception as e:
-        logger.error(f"Failed to create backup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Creates a backup of the enabled components"""
+    backup = await backup_manager_or_503().create_backup(kind="manual", description=description)
+    return {"success": True, "backup": backup, "message": f"Backup created successfully: {backup['filename']}"}
+
 
 @app.post("/api/backup/restore/{backup_name}")
 async def restore_backup(
@@ -2830,124 +2766,86 @@ async def restore_backup(
     components: List[str] = Query(default=["config", "database", "templates"]),
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Restore from a specific backup"""
+    """Restores components from a backup, after a pre-restore backup of the current state"""
+    manager = backup_manager_or_503()
     try:
-        if not web_service.backup_manager:
-            raise HTTPException(status_code=503, detail="Backup system not initialized")
-        
-        # Create a pre-restore backup first
-        logger.info(f"Creating pre-restore backup before restoring {backup_name}")
-        pre_restore = await web_service.backup_manager.create_backup(
-            backup_type="pre-restore",
-            description=f"Automatic backup before restore from {backup_name}"
+        manager.backup_path(backup_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"Backup {backup_name} not found")
+
+    pre_restore = await manager.create_backup(kind="pre-restore", description=f"Before restoring {backup_name}")
+    try:
+        result = await manager.restore_backup(backup_name, components)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not result["success"]:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Restored {', '.join(result['restored']) or 'nothing'}; failed: {'; '.join(result['errors'])}. "
+                   f"The state before the restore is in {pre_restore['filename']}."
         )
-        
-        # Perform restore
-        result = await web_service.backup_manager.restore_backup(
-            backup_name,
-            components=components
-        )
-        
-        return {
-            "success": True,
-            "pre_restore_backup": pre_restore['filename'],
-            "restored_components": result,
-            "message": f"Successfully restored from {backup_name}"
-        }
-    except Exception as e:
-        logger.error(f"Failed to restore backup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+        "success": True,
+        "pre_restore_backup": pre_restore["filename"],
+        "restored_components": result["restored"],
+        "message": f"Restored {', '.join(result['restored']) or 'nothing'} from {backup_name}"
+    }
+
 
 @app.delete("/api/backup/{backup_name}")
 async def delete_backup(
     backup_name: str,
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Delete a specific backup"""
+    """Deletes a backup"""
+    manager = backup_manager_or_503()
     try:
-        if not web_service.backup_manager:
-            raise HTTPException(status_code=503, detail="Backup system not initialized")
-        
-        # Delete the backup
-        success = await web_service.backup_manager.delete_backup(backup_name)
-        
-        if success:
-            return {
-                "success": True,
-                "message": f"Backup {backup_name} deleted successfully"
-            }
-        else:
-            raise HTTPException(status_code=404, detail=f"Backup {backup_name} not found")
-    except Exception as e:
-        logger.error(f"Failed to delete backup: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        deleted = await manager.delete_backup(backup_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Backup {backup_name} not found")
+    return {"success": True, "message": f"Backup {backup_name} deleted successfully"}
+
 
 @app.put("/api/backup/config")
 async def update_backup_config(
-    config: dict,
+    config: Dict[str, Any],
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Update backup configuration"""
+    """Saves backup settings to the configuration file, validated as the application runs them, and applies them
+    to the schedule"""
+    config_path = Path("config/config.json")
+    with open(config_path, "r") as f:
+        full_config = json.load(f)
+    full_config["backup"] = {**(full_config.get("backup") or {}), **config}
     try:
-        # Update config in memory
-        if hasattr(web_service.config, 'backup'):
-            for key, value in config.items():
-                if hasattr(web_service.config.backup, key):
-                    setattr(web_service.config.backup, key, value)
-        
-        # Save to config file
-        config_path = "/app/config/config.json"
-        if not os.path.exists(config_path):
-            config_path = "config/config.json"
-        
-        with open(config_path, 'r') as f:
-            full_config = json.load(f)
-        
-        if 'backup' not in full_config:
-            full_config['backup'] = {}
-        
-        full_config['backup'].update(config)
-        
-        with open(config_path, 'w') as f:
-            json.dump(full_config, f, indent=2)
-        
-        # Reinitialize backup manager with new config
-        if web_service.backup_manager:
-            await web_service.backup_manager.update_config(config)
-        
-        return {
-            "success": True,
-            "message": "Backup configuration updated successfully",
-            "config": config
-        }
-    except Exception as e:
-        logger.error(f"Failed to update backup config: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        validated = ConfigurationValidator().validate_config_data(full_config)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=f"Backup settings rejected: {validation_error_summary(e)}")
+
+    with open(config_path, "w") as f:
+        json.dump(full_config, f, indent=2)
+    web_service.config = validated
+    if web_service.backup_manager:
+        web_service.backup_manager.apply_settings(validated.backup)
+        await web_service.backup_manager.start_scheduler()
+    return {
+        "success": True,
+        "message": "Backup configuration updated successfully",
+        "config": validated.backup.model_dump()
+    }
+
 
 @app.post("/api/backup/test")
 async def test_backup(current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Test backup system by creating a small test backup"""
-    try:
-        if not web_service.backup_manager:
-            raise HTTPException(status_code=503, detail="Backup system not initialized")
-        
-        # Create a test backup with minimal components
-        backup_info = await web_service.backup_manager.create_backup(
-            backup_type="test",
-            description="Test backup for system verification",
-            components=["config"]  # Only backup config for test
-        )
-        
-        # Immediately delete the test backup
-        await web_service.backup_manager.delete_backup(backup_info['filename'])
-        
-        return {
-            "success": True,
-            "message": "Backup system test completed successfully"
-        }
-    except Exception as e:
-        logger.error(f"Backup system test failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Backup system test failed: {str(e)}")
+    """Writes a configuration-only backup and deletes it again"""
+    manager = backup_manager_or_503()
+    backup = await manager.create_backup(kind="test", description="Backup system test", components=["config"])
+    await manager.delete_backup(backup["filename"])
+    return {"success": True, "message": "Backup system test completed successfully"}
 
 
 

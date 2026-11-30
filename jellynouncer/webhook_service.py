@@ -159,6 +159,7 @@ class WebhookService:
         # These keep track of what the service is currently doing
         self.last_vacuum: float = 0.0  # When we last cleaned up the database
         self.server_was_offline = False  # Was Jellyfin offline last time we checked?
+        self.offline_since: Optional[float] = None  # When the server was first seen offline, as time.time()
         self.sync_in_progress = False  # Are we currently syncing the library?
         self.is_background_sync = False  # Is the sync running in the background?
         self.initial_sync_complete = False  # Have we done our first sync?
@@ -971,13 +972,15 @@ class WebhookService:
             self.logger.error(f"Error getting service stats: {e}")
             return {"error": str(e)}
 
-    async def send_server_status_notification(self, is_online: bool, error: Optional[Exception] = None) -> None:
+    async def send_server_status_notification(self, is_online: bool, error: Optional[Exception] = None,
+                                              offline_since: Optional[float] = None) -> None:
         """
         Send server status notification to Discord.
 
         Args:
             is_online: Whether the server is currently online
             error: Optional error that caused offline status
+            offline_since: For a server back online, when it was first seen offline, as time.time()
         """
         try:
             # Gather health data
@@ -986,8 +989,11 @@ class WebhookService:
             queue_status = None
 
             if is_online:
-                # Get current health status
-                health_data = await self.health_check()
+                # Current health status; the notification goes out without it when it cannot be read
+                try:
+                    health_data = await self.health_check()
+                except Exception as e:
+                    self.logger.warning(f"Could not get health status: {e}")
 
                 # Get server information
                 try:
@@ -995,29 +1001,16 @@ class WebhookService:
                 except Exception as e:
                     self.logger.warning(f"Could not get server info: {e}")
 
-                # Get queue status
-                try:
-                    queue_status = {
-                        "new_items": len(self.discord.notification_queue.get("new_items", [])),
-                        "upgraded_items": len(self.discord.notification_queue.get("upgraded_items", [])),
-                        "total": len(self.discord.notification_queue.get("new_items", [])) +
-                                 len(self.discord.notification_queue.get("upgraded_items", []))
-                    }
-                except Exception as e:
-                    self.logger.warning(f"Could not get queue status: {e}")
+                # Notifications waiting out a Discord rate limit
+                queue_status = {"total": self.discord.notification_queue.qsize()}
 
-            # Calculate downtime if coming back online
+            # How long the server was down, for a notification that it is back
             downtime_duration = None
-            if is_online and self.server_was_offline:
-                # Calculate downtime (you'd need to track when it went offline)
-                if hasattr(self, '_offline_since'):
-                    duration_seconds = time.time() - self._offline_since
-                    hours = int(duration_seconds // 3600)
-                    minutes = int((duration_seconds % 3600) // 60)
-                    if hours > 0:
-                        downtime_duration = f"{hours}h {minutes}m"
-                    else:
-                        downtime_duration = f"{minutes} minutes"
+            if is_online and offline_since is not None:
+                duration_seconds = time.time() - offline_since
+                hours = int(duration_seconds // 3600)
+                minutes = int((duration_seconds % 3600) // 60)
+                downtime_duration = f"{hours}h {minutes}m" if hours > 0 else f"{minutes} minutes"
 
             # Prepare template data with all the enhanced fields
             template_data = {
@@ -1038,14 +1031,29 @@ class WebhookService:
             # Send notification using the template
             await self.discord.send_server_status(template_data)
 
-            # Track offline state
-            if not is_online and not self.server_was_offline:
-                self._offline_since = time.time()
-            elif is_online and self.server_was_offline:
-                self._offline_since = None
-
         except Exception as e:
             self.logger.error(f"Failed to send server status notification: {e}")
+
+    async def _check_server_status(self) -> None:
+        """Sends a server status notification when Jellyfin goes offline, and when it comes back, with how long it
+        was down. A connection check that raises counts as offline."""
+        failure: Exception = Exception("Connection timeout or refused")
+        try:
+            is_connected = await self.jellyfin.is_connected()
+        except Exception as error:
+            self.logger.debug(f"Connection check failed: {error}")
+            is_connected, failure = False, error
+
+        if not is_connected and not self.server_was_offline:
+            self.logger.warning("Jellyfin server appears to be offline")
+            self.server_was_offline = True
+            self.offline_since = time.time()
+            await self.send_server_status_notification(is_online=False, error=failure)
+        elif is_connected and self.server_was_offline:
+            self.logger.info("Jellyfin server is back online")
+            self.server_was_offline = False
+            offline_since, self.offline_since = self.offline_since, None
+            await self.send_server_status_notification(is_online=True, offline_since=offline_since)
 
     async def background_tasks(self) -> None:
         """
@@ -1139,40 +1147,8 @@ class WebhookService:
                     except Exception as e:
                         self.logger.error(f"Database maintenance failed: {e}")
 
-                # Task 3: Jellyfin connectivity monitoring (UPDATED)
-                try:
-                    is_connected = await self.jellyfin.is_connected()
-
-                    # Server went offline
-                    if not is_connected and not self.server_was_offline:
-                        self.logger.warning("Jellyfin server appears to be offline")
-                        self.server_was_offline = True
-
-                        # Send offline notification with enhanced data
-                        await self.send_server_status_notification(
-                            is_online=False,
-                            error=Exception("Connection timeout or refused")
-                        )
-
-                    # Server came back online
-                    elif is_connected and self.server_was_offline:
-                        self.logger.info("Jellyfin server is back online")
-                        self.server_was_offline = False
-
-                        # Send online notification with recovery info
-                        await self.send_server_status_notification(
-                            is_online=True
-                        )
-
-                except Exception as e:
-                    self.logger.debug(f"Connection check failed: {e}")
-
-                    if not self.server_was_offline:
-                        self.server_was_offline = True
-                        await self.send_server_status_notification(
-                            is_online=False,
-                            error=e
-                        )
+                # Task 4: Jellyfin connectivity monitoring
+                await self._check_server_status()
 
                 # Wait before next iteration (5 minutes)
                 await asyncio.sleep(300)

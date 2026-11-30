@@ -46,7 +46,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 from pydantic import BaseModel, Field, field_validator, ValidationError
-import aiosqlite
+import aiohttp
 import jwt
 from passlib.context import CryptContext
 
@@ -256,6 +256,17 @@ class TokenResponse(BaseModel):
     expires_in: int
 
 
+class RefreshRequest(BaseModel):
+    """A refresh token, sent to renew a session or to end it"""
+    refresh_token: str
+
+
+class PasswordChange(BaseModel):
+    """Model for a password change request"""
+    current_password: str
+    new_password: str = Field(..., min_length=8)
+
+
 class QueueStats(BaseModel):
     """Model for queue statistics"""
     pending: int = 0
@@ -406,10 +417,21 @@ def create_refresh_token(data: Dict[str, Any]) -> str:
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + timedelta(days=JWT_REFRESH_TOKEN_EXPIRE_DAYS)
     logger.debug(f"Refresh token will expire at: {expire.isoformat()}")
-    to_encode.update({"exp": expire.timestamp(), "type": "refresh"})
+    # jti makes every refresh token distinct; the sessions table stores each one's digest under a unique key
+    to_encode.update({"exp": expire.timestamp(), "type": "refresh", "jti": secrets.token_hex(16)})
     encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     logger.debug(f"Refresh token created, length: {len(encoded_jwt)} chars")
     return encoded_jwt
+
+
+async def issue_tokens(user_id: int, username: str) -> TokenResponse:
+    """A new access token and a new refresh token for an account; the refresh token is stored by its digest."""
+    access_token = create_access_token({"user_id": user_id, "username": username})
+    refresh = create_refresh_token({"user_id": user_id})
+    expires_at = datetime.now(timezone.utc) + timedelta(days=JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    await web_service.web_db.save_refresh_token(user_id, refresh, expires_at)
+    return TokenResponse(access_token=access_token, refresh_token=refresh,
+                         expires_in=JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60)
 
 
 async def get_current_user_optional(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> Optional[Dict[str, Any]]:
@@ -554,12 +576,8 @@ async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_cu
             return user  # Return user if provided, None otherwise
         
         # Check if any admin accounts exist
-        has_admin = False
         try:
-            async with aiosqlite.connect(WEB_DB_PATH) as db:
-                cursor = await db.execute("SELECT COUNT(*) FROM users")
-                count = await cursor.fetchone()
-                has_admin = bool(count and count[0] > 0)
+            has_admin = await web_service.web_db.count_users() > 0
         except Exception as e:
             logger.error(f"Could not count users: {e}")
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Security settings unavailable")
@@ -1553,61 +1571,27 @@ async def login(user_login: UserLogin, request: Request):
     
     logger.debug(f"User {user_login.username} authenticated successfully, creating tokens")
     
-    # Create tokens
-    access_token = create_access_token({"user_id": user["id"], "username": user["username"]})
-    user_refresh_token = create_refresh_token({"user_id": user["id"]})
-    
-    logger.debug(f"Tokens created for user {user['id']}, saving refresh token")
-    
-    # Save refresh token
-    expires_at = datetime.now(timezone.utc) + timedelta(days=JWT_REFRESH_TOKEN_EXPIRE_DAYS)
-    await web_service.web_db.save_refresh_token(user["id"], user_refresh_token, expires_at)
-    
-    # Log successful login
-    await web_service.web_db.log_audit(
-        user["id"], "login_success", None, request.client.host
-    )
-    
+    tokens = await issue_tokens(user["id"], user["username"])
+    await web_service.web_db.log_audit(user["id"], "login_success", None, client_ip)
     logger.info(f"User {user_login.username} logged in successfully from {client_ip}")
-    
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=user_refresh_token,
-        expires_in=JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
-    )
+    return tokens
 
 
 @app.post("/api/auth/refresh", response_model=TokenResponse)
-async def refresh_token(token_string: str):
-    """Refresh access token using refresh token"""
-    user_id = await web_service.web_db.verify_refresh_token(token_string)
-    
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid refresh token"
-        )
-    
-    # Get user details
-    async with aiosqlite.connect(WEB_DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT username FROM users WHERE id = ?", (user_id,))
-        user = await cursor.fetchone()
-    
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found"
-        )
-    
-    # Create new access token
-    access_token = create_access_token({"user_id": user_id, "username": user["username"]})
-    
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=token_string,  # Return same refresh token
-        expires_in=JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
-    )
+async def refresh_token(refresh: RefreshRequest):
+    """Exchanges a refresh token for a new access token and a new refresh token; the one sent stops working."""
+    user_id = await web_service.web_db.consume_refresh_token(refresh.refresh_token)
+    username = await web_service.web_db.get_active_username(user_id) if user_id else None
+    if not username:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+    return await issue_tokens(user_id, username)
+
+
+@app.post("/api/auth/logout")
+async def logout(refresh: RefreshRequest):
+    """Ends the session a refresh token belongs to; the token stops working."""
+    await web_service.web_db.revoke_refresh_token(refresh.refresh_token)
+    return {"message": "Signed out"}
 
 
 @app.get("/api/auth/status")
@@ -1617,12 +1601,8 @@ async def get_auth_status():
     settings = await web_service.web_db.get_security_settings()
     
     # Check if any admin accounts exist
-    has_admin = False
     try:
-        async with aiosqlite.connect(WEB_DB_PATH) as db:
-            cursor = await db.execute("SELECT COUNT(*) FROM users WHERE id = 1")
-            row = await cursor.fetchone()
-            has_admin = row[0] > 0 if row else False
+        has_admin = await web_service.web_db.count_users() > 0
     except Exception as e:
         logger.error(f"Error checking for admin account: {e}")
         has_admin = False
@@ -1636,47 +1616,16 @@ async def get_auth_status():
 
 @app.post("/api/auth/setup")
 async def setup_authentication(user_create: UserCreate):
-    """Initial authentication setup - only works when no users exist"""
-    # Check if any users exist
-    async with aiosqlite.connect(WEB_DB_PATH) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM users")
-        user_count = (await cursor.fetchone())[0]
-    
-    if user_count > 0:
+    """Creates the first account and turns authentication on; refused once any account exists"""
+    user_id = await web_service.web_db.create_first_user(user_create.username, user_create.password, user_create.email)
+    if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Authentication already configured. Use login endpoint."
         )
-    
-    try:
-        # Create the first admin user
-        user_id = await web_service.web_db.create_user(
-            user_create.username,
-            user_create.password,
-            user_create.email,
-            is_admin=True
-        )
-        
-        # Enable authentication
-        await web_service.web_db.update_security_settings(auth_enabled=True, require_webhook_auth=False)
-        
-        # Create tokens for immediate login
-        access_token = create_access_token({"user_id": user_id, "username": user_create.username})
-        new_refresh_token = create_refresh_token({"user_id": user_id})
-        
-        # Save refresh token
-        expires_at = datetime.now(timezone.utc) + timedelta(days=JWT_REFRESH_TOKEN_EXPIRE_DAYS)
-        await web_service.web_db.save_refresh_token(user_id, new_refresh_token, expires_at)
-        
-        return {
-            "message": "Authentication configured successfully",
-            "access_token": access_token,
-            "refresh_token": new_refresh_token,
-            "expires_in": JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
-        }
-        
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    await web_service.web_db.update_security_settings(auth_enabled=True, require_webhook_auth=False)
+    tokens = await issue_tokens(user_id, user_create.username)
+    return {"message": "Authentication configured successfully", **tokens.model_dump()}
 
 
 @app.put("/api/auth/settings")
@@ -1710,58 +1659,20 @@ async def update_auth_settings(
     return {"message": "Security settings updated", "auth_enabled": auth_enabled, "require_webhook_auth": require_webhook_auth}
 
 
-@app.put("/api/auth/password")
-async def change_password(
-    current_password: str,
-    new_password: str,
-    current_user: Dict = Depends(get_current_user)
-):
-    """Change the current user's password"""
-    try:
-        # Verify current password
-        async with aiosqlite.connect(WEB_DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT username FROM users WHERE id = ?",
-                (current_user["user_id"],)
-            )
-            row = await cursor.fetchone()
-            
-            if not row:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="User not found"
-                )
-            
-            # Use web_db's verify_user method to check password
-            user = await web_service.web_db.verify_user(row["username"], current_password)
-            if not user:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Current password is incorrect"
-                )
-            
-            # Update password using web_db method
-            await web_service.web_db.update_user_password(current_user["user_id"], new_password)
-        
-        # Log the password change
-        await web_service.web_db.log_audit(
-            current_user["user_id"],
-            "password_changed",
-            "Password changed successfully",
-            None
-        )
-        
-        return {"message": "Password changed successfully"}
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error changing password: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to change password"
-        )
+@app.put("/api/auth/password", response_model=TokenResponse)
+async def change_password(change: PasswordChange, current_user: Dict = Depends(get_current_user)):
+    """Changes the signed-in user's password. Every session of the account ends; the response carries new
+    tokens for this one."""
+    user_id = current_user["user_id"]
+    username = await web_service.web_db.get_active_username(user_id)
+    if not username:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not await web_service.web_db.verify_user(username, change.current_password):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
+    await web_service.web_db.update_user_password(user_id, change.new_password)
+    await web_service.web_db.revoke_user_sessions(user_id)
+    await web_service.web_db.log_audit(user_id, "password_changed", "Password changed successfully", None)
+    return await issue_tokens(user_id, username)
 
 
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
@@ -2603,13 +2514,28 @@ async def receive_client_logs(log_batch: ClientLogBatch):
         }
 
 
+async def webhook_service_status() -> str:
+    """"online" when the webhook service on this host answers its health check with 200, "offline" when it
+    cannot be reached or answers otherwise, and "unknown" until the configuration naming its port has loaded."""
+    config = getattr(web_service, "config", None)
+    if config is None:
+        return "unknown"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
+            async with session.get(f"http://127.0.0.1:{config.server.port}/health") as response:
+                return "online" if response.status == 200 else "offline"
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return "offline"
+
+
 @app.get("/api/health")
 async def health_check():
-    """Health check endpoint (no auth required)"""
+    """Health of the web interface and of the webhook service beside it (no auth required)"""
     return {
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "service": "Jellynouncer Web Interface"
+        "service": "Jellynouncer Web Interface",
+        "webhook_service": await webhook_service_status(),
     }
 
 

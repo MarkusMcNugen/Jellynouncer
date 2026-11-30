@@ -1,6 +1,15 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { apiClient as api } from '../utils/apiClient'
+import api, { configureAuth } from '../services/api'
+import logger from '../services/logger'
+
+const STORAGE_KEY = 'jellynouncer-auth'
+
+// A refresh token works once, so renewals run under a lock every tab of this site shares; a tab that waited
+// adopts the tokens the other tab stored. Without the Web Locks API the renewal runs directly.
+function withRenewalLock(renewal) {
+  return navigator.locks ? navigator.locks.request('jellynouncer-session-renewal', renewal) : renewal()
+}
 
 const useAuthStore = create(
   persist(
@@ -11,194 +20,156 @@ const useAuthStore = create(
       refreshToken: null,
       isAuthenticated: false,
       authRequired: false,
-      
+      refreshTimer: null,
+
+      // Stores a token pair from sign-in, setup, renewal or a password change, and schedules its renewal
+      setTokens: ({ access_token, refresh_token, expires_in }, user = get().user) => {
+        set({ accessToken: access_token, refreshToken: refresh_token, isAuthenticated: true, user })
+        get().scheduleTokenRefresh(expires_in)
+      },
+
       // Actions
       checkAuth: async () => {
         try {
           // Check if authentication is enabled
-          const response = await api.get('/api/auth/status')
+          const response = await api.get('/api/auth/status', { quiet: true })
           const authEnabled = response.data.auth_enabled
-          
+
           set({ authRequired: authEnabled })
-          
+
           // If auth is not required, mark as authenticated
           if (!authEnabled) {
             set({ isAuthenticated: true })
             return true
           }
-          
-          // If auth is required, check if we have a valid token
-          const token = get().accessToken
-          if (token) {
-            // Try to validate the token by making an authenticated request
+
+          // A refused access token is renewed by the API client before this request fails
+          if (get().accessToken) {
             try {
-              await api.get('/api/overview')
+              await api.get('/api/overview', { quiet: true })
               set({ isAuthenticated: true })
               return true
             } catch {
-              // Token is invalid, try to refresh
-              const refreshSuccess = await get().refreshAccessToken()
-              if (refreshSuccess) {
-                set({ isAuthenticated: true })
-                return true
-              }
+              // The session could not be renewed
             }
           }
-          
+
           set({ isAuthenticated: false })
           return false
         } catch (error) {
-          console.error('Auth check failed:', error)
+          logger.warn('Auth check failed', { status: error.response?.status, message: error.message })
           // If we can't check auth status, assume it's not required
           set({ authRequired: false, isAuthenticated: true })
           return true
         }
       },
-      
+
       login: async (username, password) => {
         try {
-          const response = await api.post('/api/auth/login', {
-            username,
-            password
-          })
-          
-          const { access_token, refresh_token, expires_in } = response.data
-          
-          set({
-            accessToken: access_token,
-            refreshToken: refresh_token,
-            isAuthenticated: true,
-            user: { username }
-          })
-          
-          // Set the authorization header for future requests
-          api.defaults.headers.common['Authorization'] = `Bearer ${access_token}`
-          
-          // Schedule token refresh
-          get().scheduleTokenRefresh(expires_in)
-          
+          const response = await api.post('/api/auth/login', { username, password })
+          get().setTokens(response.data, { username })
           return true
         } catch (error) {
-          console.error('Login failed:', error)
+          logger.warn('Sign-in failed', { status: error.response?.status })
           return false
         }
       },
-      
+
       setupAuth: async (username, password, email) => {
         try {
-          const response = await api.post('/api/auth/setup', {
-            username,
-            password,
-            email
-          })
-          
-          const { access_token, refresh_token, expires_in } = response.data
-          
-          set({
-            accessToken: access_token,
-            refreshToken: refresh_token,
-            isAuthenticated: true,
-            authRequired: true,
-            user: { username }
-          })
-          
-          // Set the authorization header for future requests
-          api.defaults.headers.common['Authorization'] = `Bearer ${access_token}`
-          
-          // Schedule token refresh
-          get().scheduleTokenRefresh(expires_in)
-          
+          const response = await api.post('/api/auth/setup', { username, password, email })
+          get().setTokens(response.data, { username })
+          set({ authRequired: true })
           return true
         } catch (error) {
-          console.error('Auth setup failed:', error)
+          logger.warn('Auth setup failed', { status: error.response?.status })
           return false
         }
       },
-      
+
       logout: () => {
+        const { refreshToken, refreshTimer } = get()
+        if (refreshTimer) {
+          clearTimeout(refreshTimer)
+        }
         set({
           user: null,
           accessToken: null,
           refreshToken: null,
-          isAuthenticated: false
+          isAuthenticated: false,
+          refreshTimer: null
         })
-        
-        // Remove the authorization header
-        delete api.defaults.headers.common['Authorization']
-        
-        // Clear any scheduled token refresh
-        if (get().refreshTimer) {
-          clearTimeout(get().refreshTimer)
-        }
-      },
-      
-      refreshAccessToken: async () => {
-        try {
-          const refreshToken = get().refreshToken
-          if (!refreshToken) return false
-          
-          const response = await api.post('/api/auth/refresh', {
-            refresh_token: refreshToken
+        if (refreshToken) {
+          // Ends the session on the server too, so its refresh token stops working
+          api.post('/api/auth/logout', { refresh_token: refreshToken }).catch(error => {
+            logger.warn('Server-side sign-out failed', { status: error.response?.status })
           })
-          
-          const { access_token, expires_in } = response.data
-          
-          set({ accessToken: access_token })
-          
-          // Update the authorization header
-          api.defaults.headers.common['Authorization'] = `Bearer ${access_token}`
-          
-          // Schedule next refresh
-          get().scheduleTokenRefresh(expires_in)
-          
-          return true
-        } catch (error) {
-          console.error('Token refresh failed:', error)
-          get().logout()
-          return false
         }
       },
-      
+
+      refreshAccessToken: async () => {
+        const spent = get().refreshToken
+        if (!spent) return false
+
+        return withRenewalLock(async () => {
+          // Another tab may have renewed the session while this one waited for the lock
+          await useAuthStore.persist.rehydrate()
+          const current = get().refreshToken
+          if (!current) return false
+          if (current !== spent) return true
+
+          try {
+            const response = await api.post('/api/auth/refresh', { refresh_token: current })
+            get().setTokens(response.data)
+            return true
+          } catch (error) {
+            logger.warn('Session renewal refused', { status: error.response?.status })
+            get().logout()
+            return false
+          }
+        })
+      },
+
       scheduleTokenRefresh: (expiresIn) => {
         // Clear any existing timer
         if (get().refreshTimer) {
           clearTimeout(get().refreshTimer)
         }
-        
-        // Schedule refresh 1 minute before expiration
-        const refreshTime = (expiresIn - 60) * 1000
+
+        // Renew a minute before the access token expires
         const timer = setTimeout(() => {
           get().refreshAccessToken()
-        }, refreshTime)
-        
+        }, Math.max(expiresIn - 60, 0) * 1000)
+
         set({ refreshTimer: timer })
       },
-      
+
       updateAuthSettings: async (authEnabled, requireWebhookAuth) => {
         try {
           await api.put('/api/auth/settings', null, {
+            quiet: true,
             params: {
               auth_enabled: authEnabled,
               require_webhook_auth: requireWebhookAuth
             }
           })
-          
+
           set({ authRequired: authEnabled })
-          
+
           // If disabling auth, mark as authenticated
           if (!authEnabled) {
             set({ isAuthenticated: true })
           }
-          
+
           return true
         } catch (error) {
-          console.error('Failed to update auth settings:', error)
+          logger.warn('Failed to update auth settings', { status: error.response?.status })
           return false
         }
       }
     }),
     {
-      name: 'jellynouncer-auth',
+      name: STORAGE_KEY,
       partialize: (state) => ({
         accessToken: state.accessToken,
         refreshToken: state.refreshToken,
@@ -208,10 +179,22 @@ const useAuthStore = create(
   )
 )
 
-// Initialize auth header if token exists
-const token = useAuthStore.getState().accessToken
-if (token) {
-  api.defaults.headers.common['Authorization'] = `Bearer ${token}`
-}
+configureAuth({
+  getAccessToken: () => useAuthStore.getState().accessToken,
+  renew: () => useAuthStore.getState().refreshAccessToken(),
+  end: () => {
+    useAuthStore.getState().logout()
+    if (window.location.pathname !== '/login') {
+      window.location.href = '/login'
+    }
+  },
+})
+
+// Another tab's sign-in, renewal or sign-out reaches this one through storage
+window.addEventListener('storage', (event) => {
+  if (event.key === STORAGE_KEY) {
+    useAuthStore.persist.rehydrate()
+  }
+})
 
 export { useAuthStore }

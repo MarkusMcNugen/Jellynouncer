@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Icon, IconDuotone } from './FontAwesomeIcon';
+import api, { errorMessage } from '../services/api';
 import logger from '../services/logger';
 
 const WebhookApiKeys = () => {
@@ -20,17 +21,7 @@ const WebhookApiKeys = () => {
   const fetchApiKeys = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/api/webhook-keys', {
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch API keys');
-      }
-
-      const data = await response.json();
+      const { data } = await api.get('/api/webhook-keys', { quiet: true });
       setApiKeys(data.keys || []);
       logger.debug('Fetched webhook API keys', { count: data.keys?.length });
     } catch (err) {
@@ -51,25 +42,11 @@ const WebhookApiKeys = () => {
       setCreating(true);
       setError(null);
 
-      const response = await fetch('/api/webhook-keys', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
-        },
-        body: JSON.stringify({
-          name: keyName.trim(),
-          description: keyDescription.trim()
-        })
-      });
+      const { data } = await api.post('/api/webhook-keys', {
+        name: keyName.trim(),
+        description: keyDescription.trim()
+      }, { quiet: true });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.detail || 'Failed to create API key');
-      }
-
-      const data = await response.json();
-      
       // Store the new key for display
       setNewKey(data.key);
       setShowCreateModal(false);
@@ -85,7 +62,7 @@ const WebhookApiKeys = () => {
       logger.info('Created webhook API key', { name: data.name });
     } catch (err) {
       logger.error('Failed to create API key', err);
-      setError(err.message || 'Failed to create API key');
+      setError(err.response ? errorMessage(err.response.data) : 'Failed to create API key');
     } finally {
       setCreating(false);
     }
@@ -97,16 +74,7 @@ const WebhookApiKeys = () => {
     }
 
     try {
-      const response = await fetch(`/api/webhook-keys/${keyId}`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${localStorage.getItem('access_token')}`
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to revoke API key');
-      }
+      await api.delete(`/api/webhook-keys/${keyId}`, { quiet: true });
 
       // Refresh the list
       await fetchApiKeys();

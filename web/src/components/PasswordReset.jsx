@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Icon, IconDuotone } from './FontAwesomeIcon';
-import { apiClient } from '../utils/apiClient';
+import api from '../services/api';
+import { useAuthStore } from '../stores/authStore';
 import toast from 'react-hot-toast';
 import logger from '../services/logger';
 
@@ -40,13 +41,13 @@ const PasswordReset = ({ onClose }) => {
     logger.info('PasswordReset: Attempting to change password');
     
     try {
-      await apiClient.put('/api/auth/password', null, {
-        params: {
-          current_password: formData.currentPassword,
-          new_password: formData.newPassword
-        }
-      });
-      
+      // Every session of the account ends; the response carries new tokens for this one
+      const response = await api.put('/api/auth/password', {
+        current_password: formData.currentPassword,
+        new_password: formData.newPassword
+      }, { quiet: true });
+      useAuthStore.getState().setTokens(response.data);
+
       logger.info('PasswordReset: Password changed successfully');
       toast.success('Password changed successfully!');
       

@@ -5,9 +5,12 @@ This module provides database access for both web_api and webhook_api,
 allowing webhook authentication to be checked without circular imports.
 """
 
+import hashlib
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Iterator, Optional
 import logging
@@ -17,6 +20,9 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 WEB_DB_PATH = DATA_DIR / "web_interface.db"
 
 logger = logging.getLogger(__name__)
+
+# What the sessions table stores in place of a refresh token: its SHA-256 hex digest
+TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 class WebDatabaseManager:
@@ -79,7 +85,7 @@ class WebDatabaseManager:
                 )
             """)
             
-            # Sessions table for refresh tokens
+            # Sessions table for refresh tokens, each stored as its digest
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,6 +96,10 @@ class WebDatabaseManager:
                     FOREIGN KEY (user_id) REFERENCES users (id)
                 )
             """)
+            for session_id, stored in conn.execute("SELECT id, refresh_token FROM sessions").fetchall():
+                if not TOKEN_DIGEST.fullmatch(stored):
+                    conn.execute("UPDATE sessions SET refresh_token = ? WHERE id = ?",
+                                 (self._token_digest(stored), session_id))
             
             # Audit log table
             conn.execute("""
@@ -1053,37 +1063,80 @@ class WebDatabaseManager:
             )
             await db.commit()
     
-    async def save_refresh_token(self, user_id: int, token: str, expires_at):
-        """Save refresh token to database"""
-        import aiosqlite
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
+    async def create_first_user(self, username: str, password: str, email: Optional[str] = None) -> Optional[int]:
+        """Creates the first account, as an admin, in a write transaction that inserts nothing once any
+        account exists. Returns the new account's id, or None when an account already exists."""
+        salt = self._generate_salt()
+        hashed_password = self._hash_password_with_salt(password, salt)
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                "INSERT INTO users (username, email, password_hash, salt, is_admin) "
+                "SELECT ?, ?, ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM users)",
+                (username, email, hashed_password, salt)
+            )
+            return cursor.lastrowid if cursor.rowcount == 1 else None
+
+    async def count_users(self) -> int:
+        """Number of accounts."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    async def get_active_username(self, user_id: int) -> Optional[str]:
+        """The username of an active account, or None when no active account has that id."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            row = conn.execute("SELECT username FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _token_digest(token: str) -> str:
+        """The SHA-256 hex digest a refresh token is stored and found by."""
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    async def save_refresh_token(self, user_id: int, token: str, expires_at: datetime) -> None:
+        """Stores a refresh token by its digest, and drops every expired one."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (datetime.now(timezone.utc).isoformat(),))
+            conn.execute(
                 "INSERT INTO sessions (user_id, refresh_token, expires_at) VALUES (?, ?, ?)",
-                (user_id, token, expires_at.isoformat())
+                (user_id, self._token_digest(token), expires_at.isoformat())
             )
-            await db.commit()
-    
-    async def verify_refresh_token(self, token: str) -> Optional[int]:
-        """Verify refresh token and return user_id if valid"""
-        import aiosqlite
-        from datetime import datetime, timezone
-        async with aiosqlite.connect(self.db_path) as db:
-            cursor = await db.execute(
-                "SELECT user_id, expires_at FROM sessions WHERE refresh_token = ?",
-                (token,)
-            )
-            row = await cursor.fetchone()
-            
-            if row:
-                user_id, expires_at = row
-                if datetime.fromisoformat(expires_at) > datetime.now(timezone.utc):
-                    return user_id
-                else:
-                    # Clean up expired token
-                    await db.execute("DELETE FROM sessions WHERE refresh_token = ?", (token,))
-                    await db.commit()
-            
+
+    async def consume_refresh_token(self, token: str) -> Optional[int]:
+        """Removes a refresh token and returns its account's id, or None when the token is unknown or has
+        expired. Each refresh token works once."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "DELETE FROM sessions WHERE refresh_token = ? RETURNING user_id, expires_at",
+                (self._token_digest(token),)
+            ).fetchall()
+        if not rows or datetime.fromisoformat(rows[0][1]) <= datetime.now(timezone.utc):
             return None
+        return rows[0][0]
+
+    async def revoke_refresh_token(self, token: str) -> None:
+        """Removes a refresh token, so it can no longer renew its session."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE refresh_token = ?", (self._token_digest(token),))
+
+    async def revoke_user_sessions(self, user_id: int) -> int:
+        """Removes every refresh token of an account and returns how many there were."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
     
     async def _update_channel_routing_stats(self, discord_webhook: str, item_type: str = None):
         """Update channel routing statistics based on webhook URL"""

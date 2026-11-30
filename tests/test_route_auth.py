@@ -1,5 +1,5 @@
 """Every web API route checks authentication except the ones that must work without a signed-in user: signing in,
-refreshing a token, first-run setup, the auth status, the health check and browser error reports."""
+refreshing a token, signing out, first-run setup, the auth status, the health check and browser error reports."""
 from fastapi.routing import APIRoute
 
 from jellynouncer import web_api
@@ -7,6 +7,7 @@ from jellynouncer import web_api
 PUBLIC = {
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/refresh"),
+    ("POST", "/api/auth/logout"),
     ("POST", "/api/auth/setup"),
     ("GET", "/api/auth/status"),
     ("GET", "/api/health"),

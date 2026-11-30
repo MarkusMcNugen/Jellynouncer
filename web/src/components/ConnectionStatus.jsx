@@ -1,26 +1,20 @@
 import { useState, useEffect } from 'react';
 import { Icon } from './FontAwesomeIcon';
-import { apiClient, webhookClient } from '../utils/apiClient';
+import api from '../services/api';
 
 const ConnectionStatus = () => {
   const [webApiStatus, setWebApiStatus] = useState('checking');
   const [webhookStatus, setWebhookStatus] = useState('checking');
   const [lastCheck, setLastCheck] = useState(new Date());
 
+  // The web API reports the webhook service, which it reaches on its own host
   const checkConnections = async () => {
-    // Check Web API connection
     try {
-      await apiClient.get('/api/health');
+      const response = await api.get('/api/health', { quiet: true });
       setWebApiStatus('online');
+      setWebhookStatus(response.data.webhook_service || 'unknown');
     } catch {
       setWebApiStatus('offline');
-    }
-
-    // Check Webhook service connection
-    try {
-      await webhookClient.get('/health');
-      setWebhookStatus('online');
-    } catch {
       setWebhookStatus('offline');
     }
 

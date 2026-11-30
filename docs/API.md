@@ -534,17 +534,28 @@ The web interface API provides configuration management and monitoring.
 ```json
 {
   "access_token": "eyJ...",
-  "token_type": "bearer"
+  "refresh_token": "eyJ...",
+  "token_type": "Bearer",
+  "expires_in": 1800
 }
 ```
 
+A refresh token works once: the one sent stops working, and the response carries its replacement.
+
 #### POST /api/auth/logout
-**Purpose:** Logout user
+**Purpose:** End a session; its refresh token stops working
+
+**Request:**
+```json
+{
+  "refresh_token": "eyJ..."
+}
+```
 
 **Response:**
 ```json
 {
-  "message": "Logged out successfully"
+  "message": "Signed out"
 }
 ```
 
@@ -556,12 +567,12 @@ The web interface API provides configuration management and monitoring.
 {
   "auth_enabled": false,
   "require_webhook_auth": false,
-  "setup_required": false
+  "has_admin": true
 }
 ```
 
 #### POST /api/auth/setup
-**Purpose:** Initial admin setup
+**Purpose:** Create the first account and turn authentication on; refused once any account exists
 
 **Request:**
 ```json
@@ -572,17 +583,26 @@ The web interface API provides configuration management and monitoring.
 }
 ```
 
+**Response:**
+```json
+{
+  "message": "Authentication configured successfully",
+  "access_token": "eyJ...",
+  "refresh_token": "eyJ...",
+  "token_type": "Bearer",
+  "expires_in": 1800
+}
+```
+
 #### PUT /api/auth/settings
 **Purpose:** Update auth settings
 
 **Authentication:** Required
 
-**Request:**
-```json
-{
-  "auth_enabled": true,
-  "require_webhook_auth": true
-}
+**Request:** query parameters
+
+```http
+PUT /api/auth/settings?auth_enabled=true&require_webhook_auth=true
 ```
 
 #### PUT /api/auth/password
@@ -597,6 +617,9 @@ The web interface API provides configuration management and monitoring.
   "new_password": "new_secure_password"
 }
 ```
+
+**Response:** a new token pair for this session, as from `POST /api/auth/refresh`. Every other session of the
+account ends, and their refresh tokens stop working.
 
 ### Webhook API Key Management
 
@@ -762,9 +785,13 @@ password and the SSL PFX password) comes back as `***HIDDEN***`. Sending that va
 {
   "status": "healthy",
   "timestamp": "2024-01-01T12:00:00Z",
-  "service": "Jellynouncer Web Interface"
+  "service": "Jellynouncer Web Interface",
+  "webhook_service": "online"
 }
 ```
+
+`webhook_service` is `online` when the webhook service on the same host answers its health check, `offline` when
+it cannot be reached or reports a problem, and `unknown` until the configuration has loaded.
 
 ### Template Management
 

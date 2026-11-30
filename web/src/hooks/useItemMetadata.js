@@ -23,7 +23,7 @@ export default function useItemMetadata(isOpen, notification, type) {
     setLoading(true)
     setError(null)
     logger.debug(`Fetching ${type} metadata for item ${notification.item_id}`)
-    api.get(`/api/jellyfin/item/${notification.item_id}`)
+    api.get(`/api/jellyfin/item/${notification.item_id}`, { quiet: true })
       .then(response => {
         if (current) {
           setMetadata(response.data)

@@ -16,8 +16,7 @@ import {
   DocumentArrowDownIcon,
   LockClosedIcon,
 } from '@heroicons/react/24/outline';
-import { apiService } from '../services/api';
-import { apiClient } from '../utils/apiClient';
+import api, { apiService } from '../services/api';
 import WebhookTokenDisplay from '../components/WebhookTokenDisplay';
 import WebhookApiKeys from '../components/WebhookApiKeys';
 import Tooltip from '../components/Tooltip';
@@ -265,7 +264,8 @@ const Config = () => {
         });
         
         // Update auth settings through the proper endpoint
-        await apiClient.put('/api/auth/settings', null, {
+        await api.put('/api/auth/settings', null, {
+          quiet: true,
           params: {
             auth_enabled: authEnabled,
             require_webhook_auth: requireWebhookAuth
@@ -275,7 +275,7 @@ const Config = () => {
       
       // Save the full config using the new endpoint
       logger.debug('[Config] Saving full configuration');
-      await apiClient.put('/api/config/full', config);
+      await api.put('/api/config/full', config, { quiet: true });
       
       setSuccess('Configuration saved successfully');
       logger.info('[Config] Configuration saved successfully');
@@ -376,7 +376,8 @@ const Config = () => {
     formData.append('type', type);
 
     try {
-      const response = await apiClient.post('/api/ssl/upload', formData, {
+      const response = await api.post('/api/ssl/upload', formData, {
+        quiet: true,
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       
@@ -396,14 +397,14 @@ const Config = () => {
 
   const generateCSR = async () => {
     try {
-      const response = await apiClient.post('/api/ssl/generate-csr', {
+      const response = await api.post('/api/ssl/generate-csr', {
         commonName: window.location.hostname,
         country: 'US',
         state: 'State',
         locality: 'City',
         organization: 'Organization',
         organizationalUnit: 'IT',
-      });
+      }, { quiet: true });
       
       // Download the Certificate Signing Request
       const responseData = response.data || {};
@@ -425,7 +426,7 @@ const Config = () => {
   const testConnection = async (type) => {
     try {
       const endpoint = type === 'jellyfin' ? '/api/test/jellyfin' : `/api/test/discord/${type}`;
-      await apiClient.post(endpoint, config[type] || config.discord.webhooks[type]);
+      await api.post(endpoint, config[type] || config.discord.webhooks[type], { quiet: true });
       setSuccess(`${type} connection test successful`);
     } catch (err) {
       console.error('Connection test error:', err);
@@ -1100,7 +1101,7 @@ const Config = () => {
                         if (shouldEnable) {
                           // Check if admin account exists before enabling auth
                           try {
-                            const authStatus = await apiClient.get('/api/auth/status');
+                            const authStatus = await api.get('/api/auth/status');
                             if (!authStatus.data.has_admin) {
                               // No admin account, show modal
                               setShowAuthEnableModal(true);

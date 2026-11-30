@@ -2236,19 +2236,13 @@ async def get_log_files(current_user: Optional[Dict] = Depends(check_auth_requir
 
 @app.get("/api/logs/recent")
 async def get_recent_logs(
-    limit: int = Query(100, description="Number of recent log entries to retrieve"),
+    limit: int = Query(100, ge=1, le=1000, description="Number of recent log entries to retrieve"),
     level: Optional[str] = Query(None, description="Filter by log level (ERROR, WARNING, INFO, DEBUG)"),
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Get recent log entries without requiring a POST body"""
+    """The web interface log's most recent entries, without a POST body"""
     try:
-        # Create a LogQuery for recent logs
-        log_query = LogQuery(
-            log_file="jellynouncer-web.log",  # Default to web log
-            limit=limit,
-            level=level
-        )
-        logs = await web_service.get_logs(log_query)
+        logs = await web_service.get_logs(LogQuery(file="jellynouncer-web.log", lines=limit, level=level))
         return {"logs": logs, "count": len(logs)}
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

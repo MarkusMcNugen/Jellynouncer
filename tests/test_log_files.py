@@ -47,6 +47,15 @@ async def test_raw_logs_refuse_a_path_outside_the_log_directory(log_dir):
     assert error.value.status_code == 404
 
 
+async def test_recent_logs_are_the_last_entries_of_the_web_log(log_dir):
+    (log_dir / "jellynouncer-web.log").write_text(
+        "".join(f"[2026-01-01 00:00:0{n}][INFO][web] entry {n}\n" for n in range(5)), encoding="utf-8")
+
+    result = await web_api.get_recent_logs(limit=2, level=None, current_user=None)
+
+    assert [entry["message"] for entry in result["logs"]] == ["entry 3", "entry 4"]
+
+
 async def test_get_logs_refuses_a_path_outside_the_log_directory(log_dir):
     service = object.__new__(web_api.WebInterfaceService)
 

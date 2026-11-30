@@ -163,6 +163,7 @@ except Exception as e:
     traceback.print_exc()
     raise
 
+from jellynouncer.jwt_secret import jwt_secret
 from jellynouncer.template_files import (
     create_template_environment,
     restore_default_template as restore_shipped_template,
@@ -175,7 +176,7 @@ print("[WEB_API MODULE] All module imports completed successfully", flush=True)
 
 # Constants
 WEB_DB_PATH = "data/web_interface.db"
-JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", secrets.token_urlsafe(32))
+JWT_SECRET_KEY = jwt_secret()
 JWT_ALGORITHM = "HS256"
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES = 30
 JWT_REFRESH_TOKEN_EXPIRE_DAYS = 7

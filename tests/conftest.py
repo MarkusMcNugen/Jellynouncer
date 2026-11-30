@@ -1,6 +1,8 @@
 """Shared fixtures: real SQLite databases in a temporary directory, and a WebhookService whose Jellyfin
 and Discord clients are replaced by in-memory stand-ins."""
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +11,10 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+# Modules that keep state under DATA_DIR at import (web_api's JWT secret) write to a temporary folder.
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="jellynouncer-tests-")
+os.environ.pop("JWT_SECRET_KEY", None)
 
 from jellynouncer.change_detector import ChangeDetector  # noqa: E402
 from jellynouncer.config_models import DatabaseConfig, NotificationsConfig  # noqa: E402

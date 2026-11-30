@@ -90,6 +90,7 @@ import uvicorn
 from pydantic import ValidationError
 
 # Import our custom modules
+from jellynouncer.jwt_secret import jwt_secret as shared_jwt_secret
 from jellynouncer.webhook_models import WebhookPayload
 from jellynouncer.webhook_service import WebhookService
 from jellynouncer.config_models import ConfigurationValidator
@@ -347,7 +348,7 @@ async def receive_webhook(request: Request):
                     if jwt:
                         try:
                             # Get JWT secret from environment or config
-                            jwt_secret = os.getenv("JWT_SECRET_KEY", "your-secret-key-here")
+                            jwt_secret = shared_jwt_secret()
                             payload = jwt.decode(token, jwt_secret, algorithms=["HS256"])
                             
                             # Accept both access tokens and refresh tokens for webhook auth

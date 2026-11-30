@@ -4,10 +4,22 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
-from jellynouncer.config_models import JellyfinConfig
+from jellynouncer.config_models import JellyfinConfig, MetadataServicesConfig, TVDBConfig
 from jellynouncer.jellyfin_api import JellyfinAPI
 from jellynouncer.metadata_omdb import OMDbAPI
+from jellynouncer.metadata_services import MetadataService
 from jellynouncer.metadata_tmdb import TMDbAPI
+
+
+async def test_tvdb_logs_in_with_the_subscriber_pin_and_uses_its_own_settings():
+    service = MetadataService(MetadataServicesConfig(
+        tvdb=TVDBConfig(enabled=True, api_key="tvdb-key", subscriber_pin="1234"),
+        tvdb_cache_ttl_hours=12, request_timeout_seconds=7, retry_attempts=2))
+
+    await service.initialize(None, None)
+
+    client = service.tvdb_client
+    assert (client.pin, client.cache_ttl, client.timeout.total, client.max_retries) == ("1234", 12 * 3600, 7, 2)
 
 
 async def test_a_jellyfin_request_does_not_hold_the_event_loop():

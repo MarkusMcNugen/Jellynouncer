@@ -87,6 +87,7 @@ class MetadataService:
         # Extract global configuration settings
         self.enabled = config.enabled
         self.cache_duration_hours = config.cache_duration_hours
+        self.tvdb_cache_ttl_hours = config.tvdb_cache_ttl_hours
         self.request_timeout = config.request_timeout_seconds
         self.retry_attempts = config.retry_attempts
 
@@ -150,11 +151,12 @@ class MetadataService:
         # Initialize TVDB client if configured
         if self.tvdb_config_ready:
             try:
-                # Convert cache duration from hours to seconds for TVDB
-                cache_ttl_seconds = self.cache_duration_hours * 3600
                 self.tvdb_client = TVDB(
                     api_key=self.tvdb_config.api_key,
-                    cache_ttl=cache_ttl_seconds
+                    pin=self.tvdb_config.subscriber_pin,
+                    timeout=self.request_timeout,
+                    max_retries=self.retry_attempts,
+                    cache_ttl=self.tvdb_cache_ttl_hours * 3600
                 )
                 # TVDB manages its own session internally
                 self.logger.info("TVDb client initialized")

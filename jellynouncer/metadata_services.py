@@ -20,7 +20,6 @@ License: MIT
 
 import asyncio
 import logging
-from functools import lru_cache
 from typing import Optional, Dict, Any
 
 import aiohttp
@@ -286,14 +285,10 @@ class MetadataService:
             # Fallback to item ID and name
             return f"{provider}:{item.item_id}:{item.name}"
     
-    @lru_cache(maxsize=1000)
     def _get_cached_metadata(self, cache_key: str) -> Optional[Any]:
         """
-        Get cached metadata if available.
-        
-        This uses LRU cache to store the most recently used metadata,
-        reducing API calls for frequently accessed items.
-        
+        Get cached metadata if available, from the size-limited dictionary _set_cached_metadata fills.
+
         Args:
             cache_key: Cache key for the metadata
             
@@ -317,8 +312,6 @@ class MetadataService:
             del self._metadata_cache[oldest_key]
         
         self._metadata_cache[cache_key] = metadata
-        # Clear the LRU cache to force refresh
-        self._get_cached_metadata.cache_clear()
 
     async def _fetch_omdb_metadata(self, item: MediaItem) -> Optional[Any]:
         """
@@ -671,5 +664,4 @@ class MetadataService:
 
         # Clear caches
         self._metadata_cache.clear()
-        self._get_cached_metadata.cache_clear()
         self.logger.debug("Metadata caches cleared")

@@ -42,6 +42,10 @@ from .sync_progress import SyncProgressDisplay
 from .template_files import refresh_unmodified_templates
 from .web_database import WebDatabaseManager
 
+# The Jellyfin Webhook plugin's notification types that change a library; None is a payload from a template
+# that sends no NotificationType, handled as an addition
+LIBRARY_NOTIFICATION_TYPES = (None, "ItemAdded", "ItemDeleted")
+
 
 class WebhookService:
     """
@@ -451,6 +455,7 @@ class WebhookService:
             - New items that should always generate notifications
             - Updated items where only meaningful changes warrant notifications
             - Metadata-only updates that don't affect the user experience
+            - Playback, user and other webhooks that are not library changes, which are ignored
 
         Args:
             payload (WebhookPayload): Validated webhook data from Jellyfin
@@ -468,13 +473,13 @@ class WebhookService:
                 ItemId="abc123",
                 Name="The Matrix",
                 ItemType="Movie",
-                NotificationType="library.new"
+                NotificationType="ItemAdded"
             )
 
             # Process the webhook
             result = await webhook_service.process_webhook(payload)
 
-            logger.info(f"Action: {result['action']}")  # "new_item" or "item_updated"
+            logger.info(f"Action: {result['action']}")  # "new_item", "upgraded_item" or "metadata_updated"
             logger.info(f"Item: {result['item_name']}")  # "The Matrix"
             ```
 
@@ -482,7 +487,16 @@ class WebhookService:
             This method is designed to be resilient and should never crash the
             entire service. All errors are logged and handled gracefully.
         """
-        # Initialize timing variable
+        if payload.NotificationType not in LIBRARY_NOTIFICATION_TYPES:
+            self.logger.debug(f"Ignoring a {payload.NotificationType} webhook for {payload.Name}")
+            return {
+                "status": "ignored",
+                "action": "not_a_library_change",
+                "item_id": payload.ItemId,
+                "item_name": payload.Name,
+                "message": f"{payload.NotificationType} webhooks are not announced",
+            }
+
         start_time = time.time()
 
         try:
@@ -496,214 +510,12 @@ class WebhookService:
             if payload.NotificationType == "ItemDeleted":
                 return await self._handle_item_deleted(payload)
             
-            # Handle ItemAdded notifications with rename/upgrade filtering
-            if payload.NotificationType == "ItemAdded":
-                # Check if this might be a rename or upgrade
-                deletion_info = await self._check_pending_deletion(payload)
-                if deletion_info:
-                    # This might be an upgrade or rename
-                    return await self._handle_potential_upgrade(payload, deletion_info)
-                else:
-                    # Normal add without prior deletion
-                    return await self._process_item_added(payload)
-            
-            # For other notification types, continue with original logic
-            # Get detailed item information from Jellyfin
-            item_data = await self.jellyfin.get_item(payload.ItemId)
-            if not item_data:
-                self.logger.warning(f"Could not fetch item data for {payload.ItemId}")
-                if self.web_db:
-                    await self.web_db.record_webhook_event("webhook_failed", payload.ItemType)
-                return {
-                    "status": "error",
-                    "action": "fetch_failed",
-                    "item_id": payload.ItemId,
-                    "item_name": payload.Name,
-                    "message": "Could not fetch item data from Jellyfin"
-                }
-
-            # Convert to our internal MediaItem format (for database storage)
-            media_item = await self.jellyfin.convert_to_media_item(item_data)
-            self.logger.debug(f"Converted to MediaItem: {media_item.name}")
-            
-            # Add server information from webhook payload (not available in Jellyfin API)
-            media_item.server_id = payload.ServerId
-            media_item.server_name = payload.ServerName
-            media_item.server_version = payload.ServerVersion
-            media_item.server_url = payload.ServerUrl
-            self.logger.debug(f"Added server info: {media_item.server_name}")
-            
-            # Use provider IDs from webhook as they are the real-time notification data
-            if hasattr(payload, 'Provider_imdb') and payload.Provider_imdb:
-                media_item.imdb_id = payload.Provider_imdb
-                self.logger.debug(f"Using IMDB ID from webhook: {payload.Provider_imdb}")
-            if hasattr(payload, 'Provider_tmdb') and payload.Provider_tmdb:
-                media_item.tmdb_id = payload.Provider_tmdb
-                self.logger.debug(f"Using TMDB ID from webhook: {payload.Provider_tmdb}")
-            if hasattr(payload, 'Provider_tvdb') and payload.Provider_tvdb:
-                media_item.tvdb_id = payload.Provider_tvdb
-                self.logger.debug(f"Using TVDB ID from webhook: {payload.Provider_tvdb}")
-            if hasattr(payload, 'Provider_tvdbslug') and payload.Provider_tvdbslug:
-                media_item.tvdb_slug = payload.Provider_tvdbslug
-                self.logger.debug(f"Using TVDB slug from webhook: {payload.Provider_tvdbslug}")
-
-            # Check if this is a new item or an update
-            existing_item = await self.db.get_item(media_item.item_id)
-
-            if existing_item:
-                # Check for changes
-                changes = self.change_detector.detect_changes(existing_item, media_item)
-
-                if changes:
-                    # This is an upgrade - update database with basic fields
-                    self.logger.info(f"Quality upgrade detected for: {media_item.name}")
-                    # Convert MediaItem to DatabaseItem before saving
-                    db_item = DatabaseItem.from_media_item(media_item)
-                    await self.db.save_item(db_item)
-
-                    # Enrich with ALL type-specific fields for notification
-                    enriched_item = await self.jellyfin.enrich_media_item_for_notification(
-                        media_item,
-                        item_data,
-                        retry_on_failure=True
-                    )
-
-                    # Log enrichment status
-                    if hasattr(enriched_item, 'is_enriched') and enriched_item.is_enriched:
-                        self.logger.info(f"Item enriched with type-specific fields for {enriched_item.item_type}")
-                    else:
-                        self.logger.warning(f"Using basic item data for notification (enrichment failed)")
-
-                    # Get metadata for upgraded item
-                    metadata = {}
-                    if self.metadata_service and self.metadata_service.enabled:
-                        try:
-                            metadata = await self.metadata_service.enrich_media_item(enriched_item)
-                        except Exception as e:
-                            self.logger.error(f"Error enriching upgraded item with metadata: {e}")
-                    
-                    # Send upgrade notification with enriched item and metadata
-                    notification_result = await self.discord.send_notification(enriched_item, "upgraded_item", changes, metadata=metadata)
-                    
-                    # Record notification in history
-                    if self.web_db:
-                        await self.web_db.add_notification_to_history(
-                            item_id=media_item.item_id,
-                            item_name=media_item.name,
-                            item_type=media_item.item_type,
-                            event_type="upgraded",
-                            status="sent" if notification_result.get("success") else "failed",
-                            discord_webhook=notification_result.get("webhook_name"),
-                            error_message=notification_result.get("error") if not notification_result.get("success") else None,
-                            processing_time_ms=int((time.time() - start_time) * 1000),
-                            metadata={"changes": changes} if changes else None
-                        )
-                    
-                    # Record stats
-                    await self._record_notification_stats("upgraded", media_item.item_type, notification_result)
-                    
-                    # Record webhook processed
-                    if self.web_db:
-                        await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
-
-                    return {
-                        "status": "success",
-                        "action": "upgraded_item",
-                        "item_id": media_item.item_id,
-                        "item_name": media_item.name,
-                        "item_type": media_item.item_type,
-                        "changes": len(changes),
-                        "enriched": getattr(enriched_item, 'is_enriched', False),
-                        "processing_time": round(time.time() - start_time, 3)
-                    }
-                else:
-                    # No significant changes - metadata only update
-                    self.logger.debug(f"No significant changes for: {media_item.name}")
-                    # Convert MediaItem to DatabaseItem before saving
-                    db_item = DatabaseItem.from_media_item(media_item)
-                    await self.db.save_item(db_item)  # Update metadata
-                    
-                    # Record metadata-only update
-                    if self.web_db:
-                        await self.web_db.record_webhook_event("metadata_only", media_item.item_type)
-                        await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
-
-                    return {
-                        "status": "success",
-                        "action": "metadata_updated",
-                        "item_id": media_item.item_id,
-                        "item_name": media_item.name,
-                        "message": "Metadata updated, no notification sent",
-                        "processing_time": round(time.time() - start_time, 3)
-                    }
-            elif not self.initial_sync_complete:
-                # Until the initial sync has run, an item missing from the database is not evidence that it is new
-                await self.db.save_item(DatabaseItem.from_media_item(media_item))
-                if self.web_db:
-                    await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
-                return {
-                    "status": "success",
-                    "action": "stored_during_initial_sync",
-                    "item_id": media_item.item_id,
-                    "item_name": media_item.name,
-                    "message": "Stored without a notification while the initial library sync runs",
-                    "processing_time": round(time.time() - start_time, 3)
-                }
-            else:
-                # This is a new item
-                self.logger.info(f"New item detected: {media_item.name} ({media_item.item_type})")
-
-                # Save to database (basic fields only)
-                # Convert MediaItem to DatabaseItem before saving
-                db_item = DatabaseItem.from_media_item(media_item)
-                await self.db.save_item(db_item)
-
-                # Enrich media item with metadata before rendering templates
-                metadata = {}
-                if self.metadata_service and self.metadata_service.enabled:
-                    try:
-                        # Get metadata from external sources (OMDb, TVDb, TMDb)
-                        metadata = await self.metadata_service.enrich_media_item(media_item)
-                        self.logger.info(
-                            f"Added metadata from external sources for {media_item.name}"
-                        )
-                    except Exception as e:
-                        self.logger.error(f"Error enriching item with metadata: {e}")
-                        # Continue without metadata if enrichment fails
-
-                # Send new item notification with metadata
-                notification_result = await self.discord.send_notification(media_item, "new_item", metadata=metadata)
-                
-                # Record notification in history
-                if self.web_db:
-                    await self.web_db.add_notification_to_history(
-                        item_id=media_item.item_id,
-                        item_name=media_item.name,
-                        item_type=media_item.item_type,
-                        event_type="new",
-                        status="sent" if notification_result.get("success") else "failed",
-                        discord_webhook=notification_result.get("webhook_name"),
-                        error_message=notification_result.get("error") if not notification_result.get("success") else None,
-                        processing_time_ms=int((time.time() - start_time) * 1000),
-                        metadata=metadata
-                    )
-                
-                # Record stats
-                await self._record_notification_stats("new", media_item.item_type, notification_result)
-                
-                # Record webhook processed
-                if self.web_db:
-                    await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
-
-                return {
-                    "status": "success",
-                    "action": "new_item",
-                    "item_id": media_item.item_id,
-                    "item_name": media_item.name,
-                    "item_type": media_item.item_type,
-                    "enriched": getattr(media_item, 'is_enriched', False),
-                    "processing_time": round(time.time() - start_time, 3)
-                }
+            # An ItemAdded webhook, or one from a template that sends no NotificationType; a deletion pending for
+            # the same title makes it a possible upgrade or rename
+            deletion_info = await self._check_pending_deletion(payload)
+            if deletion_info:
+                return await self._handle_potential_upgrade(payload, deletion_info)
+            return await self._process_item_added(payload)
 
         except Exception as e:
             processing_time = time.time() - start_time

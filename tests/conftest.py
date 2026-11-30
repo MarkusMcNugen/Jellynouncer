@@ -24,15 +24,18 @@ from jellynouncer.webhook_service import WebhookService  # noqa: E402
 
 
 class FakeJellyfin:
-    """Answers get_item and convert_to_media_item from MediaItems registered with add()."""
+    """Answers get_item and convert_to_media_item from MediaItems registered with add(), and records each item
+    id get_item is asked for in requested."""
 
     def __init__(self):
         self.items = {}
+        self.requested = []
 
     def add(self, media_item):
         self.items[media_item.item_id] = media_item
 
     async def get_item(self, item_id):
+        self.requested.append(item_id)
         return {"Id": item_id} if item_id in self.items else None
 
     async def convert_to_media_item(self, item_data):

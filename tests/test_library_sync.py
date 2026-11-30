@@ -4,7 +4,6 @@ an item the database lacks stores the item without announcing it."""
 import asyncio
 from types import SimpleNamespace
 
-from jellynouncer.media_models import MediaItem
 from jellynouncer.webhook_models import WebhookPayload
 
 
@@ -83,15 +82,3 @@ async def test_a_manual_sync_returns_while_the_sync_runs(service, monkeypatch):
     await service.manual_sync_task
 
     assert (started["status"], again["status"]) == ("success", "warning")
-
-
-async def test_before_the_initial_sync_an_update_for_an_unknown_item_is_stored_without_a_notification(service):
-    service.initial_sync_complete = False
-    service.jellyfin.add(MediaItem(item_id="k1", name="Klute", item_type="Movie", video_height=1080))
-
-    result = await service.process_webhook(WebhookPayload(ItemId="k1", Name="Klute", ItemType="Movie",
-                                                          NotificationType="ItemUpdated"))
-
-    assert result["action"] == "stored_during_initial_sync", result
-    assert service.discord.sent == []
-    assert await service.db.get_item("k1") is not None

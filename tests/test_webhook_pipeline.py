@@ -24,11 +24,23 @@ async def test_item_added_for_a_stored_item_with_new_resolution_is_an_upgrade(se
     assert [sent[0] for sent in service.discord.sent] == ["upgraded_item"]
 
 
-async def test_other_notification_for_a_stored_item_with_new_resolution_is_an_upgrade(service):
+async def test_a_playback_webhook_is_ignored_without_a_jellyfin_request(service):
     await store(service, "b1", "Blade Runner", 1080)
     service.jellyfin.add(MediaItem(item_id="b1", name="Blade Runner", item_type="Movie", video_height=2160))
 
-    result = await service.process_webhook(payload("b1", "Blade Runner", "ItemUpdated"))
+    result = await service.process_webhook(payload("b1", "Blade Runner", "PlaybackProgress"))
+
+    assert result["status"] == "ignored", result
+    assert service.jellyfin.requested == []
+    assert service.discord.sent == []
+    assert (await service.db.get_item("b1")).video_height == 1080
+
+
+async def test_a_webhook_without_a_notification_type_is_handled_as_an_addition(service):
+    await store(service, "c1", "Contact", 1080)
+    service.jellyfin.add(MediaItem(item_id="c1", name="Contact", item_type="Movie", video_height=2160))
+
+    result = await service.process_webhook(payload("c1", "Contact", None))
 
     assert result["action"] == "upgraded_item", result
     assert [sent[0] for sent in service.discord.sent] == ["upgraded_item"]

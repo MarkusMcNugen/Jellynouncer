@@ -26,11 +26,11 @@ License: MIT
 
 import asyncio
 import json
+import os
 import time
 import logging
 import re
 from datetime import datetime, timezone
-import re
 from typing import Dict, Any, Optional, List, Tuple
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
@@ -78,6 +78,13 @@ def retry_after_seconds(value: Optional[str]) -> float:
 def shipped_template_name(setting: str) -> str:
     """The file name TemplatesConfig gives a template setting by default."""
     return TemplatesConfig.model_fields[setting].default
+
+
+def template_cache_dir() -> str:
+    """The folder compiled templates are cached in, under the writable data directory; created when missing."""
+    cache_dir = os.path.join(os.environ.get('DATA_DIR', '/app/data'), 'template_cache')
+    os.makedirs(cache_dir, exist_ok=True)
+    return cache_dir
 
 
 class ThumbnailManager:
@@ -558,17 +565,8 @@ class DiscordNotifier:
         # Don't call initialize() on thumbnail_manager since it would create another session
 
         if self.jinja_env is None:
-            import os
-
-            # Compiled templates are cached under the writable data directory.
-            data_dir = os.environ.get('DATA_DIR', '/app/data')
-            cache_dir = os.path.join(data_dir, 'template_cache')
-            os.makedirs(cache_dir, exist_ok=True)
-            self.jinja_env = create_template_environment(self.template_dir, cache_dir)
-
+            self.jinja_env = create_template_environment(self.template_dir, template_cache_dir())
             self.logger.debug(f"Template environment initialized with directory: {self.template_dir}")
-            self.logger.debug(f"Template bytecode cache directory: {cache_dir}")
-            self.logger.info("Template caching enabled for improved performance")
 
         # Initialize notification queue
         self.notification_queue = asyncio.Queue(maxsize=self.max_queue_size)
@@ -578,6 +576,20 @@ class DiscordNotifier:
         self.logger.info(f"Notification queue initialized (max size: {self.max_queue_size})")
 
         self.logger.info("Discord notifier initialized successfully")
+
+    def apply_settings(self, config: DiscordConfig, jellyfin_config, templates_config, notifications_config) -> None:
+        """Takes new settings from the next notification on. The queue, the grouped notifications waiting for their
+        delay and the rate-limit state carry over; a changed template directory gets a template environment of its
+        own, and a changed Jellyfin URL a thumbnail manager of its own."""
+        self.config = config
+        self.notifications_config = notifications_config
+        self.templates_config = templates_config
+        if templates_config.directory != self.template_dir:
+            self.template_dir = templates_config.directory
+            self.jinja_env = create_template_environment(self.template_dir, template_cache_dir())
+        if self.thumbnail_manager is None or self.thumbnail_manager.base_url != jellyfin_config.server_url.rstrip('/'):
+            self.thumbnail_manager = ThumbnailManager(jellyfin_url=jellyfin_config.server_url)
+            self.thumbnail_manager.session = self.session
 
     async def cleanup(self) -> None:
         """

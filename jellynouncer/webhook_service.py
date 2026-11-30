@@ -20,6 +20,7 @@ License: MIT
 """
 
 import asyncio
+import hashlib
 import time
 import logging
 from datetime import datetime, timezone
@@ -159,6 +160,11 @@ class WebhookService:
         self.metadata_service = None
         self.web_db = None  # Web database for stats tracking
 
+        # The configuration file the web interface saves, and digests of the contents last applied and last refused
+        self.config_file = Path("/app/config/config.json")
+        self._applied_config_digest: Optional[str] = None
+        self._refused_config_digest: Optional[str] = None
+
         # Initialize service state tracking attributes
         # These keep track of what the service is currently doing
         self.last_vacuum: float = 0.0  # When we last cleaned up the database
@@ -226,8 +232,9 @@ class WebhookService:
             # Step 1: Load and validate configuration
             self.logger.debug("Loading application configuration...")
             try:
+                self._applied_config_digest = self._config_digest()
                 config_validator = ConfigurationValidator()
-                self.config = config_validator.load_and_validate_config()
+                self.config = config_validator.load_and_validate_config(str(self.config_file))
                 self.logger.info("Configuration loaded and validated successfully")
                 self.logger.debug(f"Jellyfin server: {self.config.jellyfin.server_url}")
                 self.logger.debug(f"Database path: {self.config.database.path}")
@@ -354,6 +361,76 @@ class WebhookService:
         except Exception as e:
             self.logger.error(f"Unexpected error during initialization: {e}", exc_info=True)
             raise SystemExit(f"Service initialization failed: {e}")
+
+    def _config_digest(self) -> Optional[str]:
+        """The SHA-256 of the configuration file's contents, or None when there is no such file."""
+        try:
+            return hashlib.sha256(self.config_file.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            return None
+
+    async def apply_saved_settings(self) -> bool:
+        """
+        Applies the configuration file when its contents changed since they were last read, as a save in the web
+        interface changes them. The Discord webhooks, grouping, templates and colours, the watched properties, the
+        filters, the metadata services and the Jellyfin connection take effect at once; the notification queue,
+        the grouped notifications waiting for their delay and the stored library carry over. The server, web
+        interface and HTTPS settings and the database location take effect at the next start, and the log names
+        the ones that changed.
+
+        Returns whether new settings were applied. A file that does not validate, or settings a new Jellyfin or
+        metadata client cannot be built from, are logged once and the running settings stay.
+        """
+        digest = self._config_digest()
+        if digest in (self._applied_config_digest, self._refused_config_digest):
+            return False
+        try:
+            new = ConfigurationValidator().load_and_validate_config(str(self.config_file))
+        except SystemExit:
+            self._refused_config_digest = digest
+            self.logger.warning("The saved configuration does not validate, as logged above; the running settings stay")
+            return False
+
+        old = self.config
+        jellyfin, metadata = self.jellyfin, self.metadata_service
+        try:
+            if new.jellyfin != old.jellyfin:
+                jellyfin = JellyfinAPI(new.jellyfin)
+                try:
+                    connected = await jellyfin.connect()
+                except ConnectionError:
+                    connected = False
+                if not connected:
+                    self.logger.warning(f"Jellyfin at {new.jellyfin.server_url} did not answer; the new connection "
+                                        f"settings are in use and are checked again with every request")
+            if new.metadata_services != old.metadata_services:
+                metadata = MetadataService(new.metadata_services)
+                await metadata.initialize(self.discord.session, self.db)
+        except Exception as error:
+            self._refused_config_digest = digest
+            self.logger.error(f"The saved settings could not be applied ({error}); the running settings stay")
+            return False
+
+        self._applied_config_digest = digest
+        self.config = new
+        self.change_detector = ChangeDetector(new.notifications)
+        self.discord.apply_settings(new.discord, new.jellyfin, new.templates, new.notifications)
+        self.jellyfin = jellyfin
+        if metadata is not self.metadata_service:
+            previous, self.metadata_service = self.metadata_service, metadata
+            if previous:
+                await previous.cleanup()
+
+        at_restart = [name for name in ("server", "web_interface", "ssl") if getattr(old, name) != getattr(new, name)]
+        if (old.database.path, old.database.wal_mode) != (new.database.path, new.database.wal_mode):
+            at_restart.append("database")
+        self.logger.info("Applied the saved settings" + (
+            f"; the changes to {', '.join(at_restart)} take effect at the next start" if at_restart else ""))
+        return True
+
+    def _vacuum_due(self) -> bool:
+        """Whether database.vacuum_interval_hours have passed since the database was last vacuumed."""
+        return time.time() - self.last_vacuum > self.config.database.vacuum_interval_hours * 3600
 
     async def _load_service_state(self) -> None:
         """
@@ -497,6 +574,7 @@ class WebhookService:
                 "message": f"{payload.NotificationType} webhooks are not announced",
             }
 
+        await self.apply_saved_settings()
         start_time = time.time()
 
         try:
@@ -895,6 +973,8 @@ class WebhookService:
 
         while not self.shutdown_event.is_set():
             try:
+                await self.apply_saved_settings()
+
                 # Task 1: Periodic library sync (every 6 hours)
                 if not self.sync_in_progress and self.initial_sync_complete:
                     sync_interval = 6 * 3600  # 6 hours in seconds
@@ -936,17 +1016,12 @@ class WebhookService:
                     except Exception as e:
                         self.logger.warning(f"Failed to update Jellyfin stats: {e}")
 
-                # Task 3: Database maintenance (weekly) - WITH TYPE SAFETY
-                vacuum_interval = 7 * 24 * 3600  # 1 week in seconds
-
-                # Ensure last_vacuum is always a float
+                # Task 3: Database maintenance every database.vacuum_interval_hours
                 if not isinstance(self.last_vacuum, (int, float)) or self.last_vacuum is None:
                     self.logger.warning("last_vacuum was None or invalid, resetting to current time")
                     self.last_vacuum = time.time()
 
-                time_since_vacuum = time.time() - self.last_vacuum
-
-                if time_since_vacuum > vacuum_interval:
+                if self._vacuum_due():
                     self.logger.info("Starting scheduled database maintenance")
                     try:
                         if await self.db.vacuum_database():
@@ -1411,7 +1486,7 @@ class WebhookService:
                     sync_state['consumer_done'] = True
             
             # The consumer ends at the producer's end marker or when it stops the sync early. A producer still running
-            # then, fetching or waiting on the full queue, is cancelled: nothing will read its batches.
+            # then, fetching or waiting on the full queue, is canceled: nothing will read its batches.
             producer_task = asyncio.create_task(producer())
             consumer_task = asyncio.create_task(consumer())
             try:

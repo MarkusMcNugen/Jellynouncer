@@ -73,8 +73,9 @@ async def web_db(tmp_path):
 
 
 @pytest.fixture
-async def service(database, web_db):
+async def service(database, web_db, tmp_path):
     svc = WebhookService()
+    svc.config_file = tmp_path / "config.json"
     svc.config = SimpleNamespace(notifications=NotificationsConfig())
     svc.db = database
     svc.web_db = web_db

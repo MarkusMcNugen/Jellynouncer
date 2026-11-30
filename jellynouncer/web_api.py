@@ -2628,7 +2628,9 @@ async def receive_client_logs(log_batch: ClientLogBatch):
         # Process each log entry
         for log_entry in log_batch.logs:
             # Format the client log message with session context
-            formatted_message = f"[CLIENT] [{log_entry.sessionId[:8]}] {log_entry.url} - {log_entry.message}"
+            # Line breaks from the client are escaped so one entry cannot forge further log lines.
+            formatted_message = (f"[CLIENT] [{log_entry.sessionId[:8]}] {log_entry.url} - {log_entry.message}"
+                                 .replace("\r", "\\r").replace("\n", "\\n"))
             
             # Add metadata if present
             if log_entry.metadata:

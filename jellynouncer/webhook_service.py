@@ -541,7 +541,7 @@ class WebhookService:
 
             if existing_item:
                 # Check for changes
-                changes = await self.change_detector.detect_changes(existing_item, media_item)
+                changes = self.change_detector.detect_changes(existing_item, media_item)
 
                 if changes:
                     # This is an upgrade - update database with basic fields
@@ -1887,7 +1887,6 @@ class WebhookService:
         self.logger.debug(f"  Library: {getattr(payload, 'LibraryName', 'Unknown')}")
         self.logger.debug(f"  Path: {getattr(payload, 'Path', 'Not provided')}")
         self.logger.debug(f"  Server: {payload.ServerName}")
-        self.logger.debug(f"  User: {payload.Username}")
         self.logger.debug(f"  Delete filtering enabled: {self.config.notifications.filter_deletes}")
         self.logger.debug(f"  Rename filtering enabled: {self.config.notifications.filter_renames}")
         self.logger.debug("=" * 60)
@@ -1986,7 +1985,7 @@ class WebhookService:
                     self.logger.debug(f"  New Path: {new_item.file_path}")
                 else:
                     # Different hash means actual content changes (quality upgrade)
-                    changes = await self.change_detector.detect_changes(old_item, new_item)
+                    changes = self.change_detector.detect_changes(old_item, new_item)
                     self.logger.debug(f"Content changed for {add_payload.Name}: {len(changes)} changes detected")
         
         if is_rename:
@@ -2066,7 +2065,7 @@ class WebhookService:
         existing_item = await self.db.get_item(media_item.item_id)
         
         if existing_item:
-            changes = await self.change_detector.detect_changes(existing_item, media_item)
+            changes = self.change_detector.detect_changes(existing_item, media_item)
             if changes:
                 # Convert MediaItem to DatabaseItem before saving
                 db_item = DatabaseItem.from_media_item(media_item)

@@ -109,7 +109,7 @@ export const configDescriptions = {
     host: "Network interface for web UI. Use 0.0.0.0 for all interfaces.",
     port: "Port for web interface. Access UI at this port.",
     auth_enabled: "Require login to access web interface. Recommended for internet exposure.",
-    require_webhook_auth: "Require Bearer token for Jellyfin webhooks. Adds security but needs Jellyfin configuration.",
+    require_webhook_auth: "Require a webhook API key on every webhook from Jellyfin, sent as the header Authorization: ApiKey <key>.",
     jwt_secret: "Secret key for token signing. Auto-generated if empty. Keep this secure!",
     username: "Admin username for web interface login.",
     password: "Admin password. Will be hashed before storage."

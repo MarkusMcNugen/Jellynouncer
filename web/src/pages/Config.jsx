@@ -17,7 +17,6 @@ import {
   LockClosedIcon,
 } from '@heroicons/react/24/outline';
 import api, { apiService } from '../services/api';
-import WebhookTokenDisplay from '../components/WebhookTokenDisplay';
 import WebhookApiKeys from '../components/WebhookApiKeys';
 import Tooltip from '../components/Tooltip';
 import LabelWithTooltip from '../components/LabelWithTooltip';
@@ -37,7 +36,6 @@ const Config = () => {
   const [showAdvancedWarning, setShowAdvancedWarning] = useState(false);
   const [sslFile, setSslFile] = useState(null);
   const [sslKeyFile, setSslKeyFile] = useState(null);
-  const [showWebhookToken, setShowWebhookToken] = useState(false);
   const [showAuthEnableModal, setShowAuthEnableModal] = useState(false);
   const [showAuthSetup, setShowAuthSetup] = useState(false);
   
@@ -47,7 +45,6 @@ const Config = () => {
       saving: false,
       activeTab: 'jellyfin',
       showAdvancedWarning: false,
-      showWebhookToken: false,
       showAuthEnableModal: false,
       showAuthSetup: false
     }
@@ -1139,7 +1136,8 @@ const Config = () => {
                   {config.web_interface.require_webhook_auth && (
                     <div className="mt-2 space-y-2">
                       <p className="text-xs text-gray-500 dark:text-gray-400">
-                        Webhooks must authenticate using API Keys or JWT tokens
+                        Webhooks must send a webhook API key from the list below, in the
+                        header <code>Authorization: ApiKey &lt;key&gt;</code>.
                       </p>
                       {!config.web_interface.auth_enabled && (
                         <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-md p-2">
@@ -1148,16 +1146,6 @@ const Config = () => {
                           </p>
                         </div>
                       )}
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowWebhookToken(true)}
-                          className="inline-flex items-center px-3 py-1.5 border border-gray-300 dark:border-gray-600 text-xs font-medium rounded-md text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-purple-500"
-                        >
-                          <KeyIcon className="h-3 w-3 mr-1.5" />
-                          View JWT Token
-                        </button>
-                      </div>
                     </div>
                   )}
                 </div>
@@ -1490,11 +1478,6 @@ const Config = () => {
           )}
         </div>
       </div>
-      
-      {/* Webhook Token Modal */}
-      {showWebhookToken && (
-        <WebhookTokenDisplay onClose={() => setShowWebhookToken(false)} />
-      )}
       
       {/* Auth Enable Warning Modal */}
       <AuthEnableModal

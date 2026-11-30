@@ -90,7 +90,7 @@ import uvicorn
 from pydantic import ValidationError
 
 # Import our custom modules
-from jellynouncer.jwt_secret import jwt_secret as shared_jwt_secret
+from jellynouncer.web_database import WebDatabaseManager
 from jellynouncer.webhook_models import WebhookPayload
 from jellynouncer.webhook_service import WebhookService
 from jellynouncer.config_models import ConfigurationValidator
@@ -262,6 +262,35 @@ app = FastAPI(
 # )
 
 
+# The web interface's database, which holds the webhook authentication setting and the webhook API keys
+webhook_auth_db = WebDatabaseManager()
+
+
+async def authenticate_webhook(request: Request) -> Optional[str]:
+    """
+    Checks a webhook request against the web interface's security settings.
+
+    Returns None when webhook authentication is off, or the name of the webhook API key that authenticated the
+    request. When it is on, only an "Authorization: ApiKey <key>" header with a stored, active key passes;
+    anything else raises a 401.
+    """
+    settings = await webhook_auth_db.get_security_settings()
+    if not settings.get("require_webhook_auth", False):
+        return None
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("ApiKey "):
+        client_ip = request.client.host if request.client else None
+        key_info = await webhook_auth_db.validate_webhook_api_key(auth_header[7:].strip(), client_ip)
+        if key_info:
+            return key_info["name"]
+    raise HTTPException(
+        status_code=401,
+        detail="Webhook authentication is on: send 'Authorization: ApiKey <key>' with a webhook API key "
+               "created in the web interface",
+        headers={"WWW-Authenticate": "ApiKey"},
+    )
+
+
 @app.post("/webhook")
 async def receive_webhook(request: Request):
     """
@@ -306,99 +335,19 @@ async def receive_webhook(request: Request):
             detail="Service not ready - still initializing"
         )
 
-    # Check if webhook authentication is required
+    # Webhook authentication, when the web interface turns it on; a failure to read the setting refuses
     try:
-        # Import WebDatabaseManager from web_database
-        from jellynouncer.web_database import WebDatabaseManager
-        
-        # Initialize web database and get settings
-        web_db = WebDatabaseManager()
-        await web_db.initialize()
-        settings = await web_db.get_security_settings()
-        
-        # Check if authentication is required based on settings
-        if settings.get("require_webhook_auth", False):
-            # Check for authorization header
-            auth_header = request.headers.get("authorization", "")
-            client_ip = request.client.host if request.client else None
-            authenticated = False
-            auth_method = None
-            
-            # Try API Key authentication first (most common for webhooks)
-            if auth_header.startswith("ApiKey "):
-                api_key = auth_header[7:].strip()
-                key_info = await web_db.validate_webhook_api_key(api_key, client_ip)
-                if key_info:
-                    authenticated = True
-                    auth_method = f"API Key: {key_info['name']}"
-                    if webhook_service and webhook_service.logger:
-                        webhook_service.logger.info(f"Webhook authenticated via API key '{key_info['name']}' (usage #{key_info['usage_count']})")
-            
-            # Try Bearer token (JWT) authentication
-            elif auth_header.startswith("Bearer "):
-                    token = auth_header[7:].strip()
-                    try:
-                        import jwt
-                        from datetime import datetime
-                    except ImportError:
-                        jwt = None
-                        if webhook_service and webhook_service.logger:
-                            webhook_service.logger.error("JWT library not available for webhook authentication")
-                    
-                    if jwt:
-                        try:
-                            # Get JWT secret from environment or config
-                            jwt_secret = shared_jwt_secret()
-                            payload = jwt.decode(token, jwt_secret, algorithms=["HS256"])
-                            
-                            # Accept both access tokens and refresh tokens for webhook auth
-                            token_type = payload.get("type")
-                            if token_type in ["access", "refresh"]:
-                                authenticated = True
-                                auth_method = f"JWT ({token_type}): {payload.get('username', 'unknown')}"
-                                if webhook_service and webhook_service.logger:
-                                    webhook_service.logger.info(f"Webhook authenticated via JWT for user: {payload.get('username', 'unknown')}")
-                            else:
-                                if webhook_service and webhook_service.logger:
-                                    webhook_service.logger.warning(f"Invalid token type for webhook access: {token_type}")
-                        
-                        except jwt.ExpiredSignatureError:
-                            if webhook_service and webhook_service.logger:
-                                webhook_service.logger.warning("Webhook JWT token has expired")
-                        except jwt.InvalidTokenError as jwt_error:
-                            if webhook_service and webhook_service.logger:
-                                webhook_service.logger.warning(f"Invalid webhook JWT token: {str(jwt_error)}")
-            
-            # Check if authentication was successful
-            if not authenticated:
-                    if webhook_service and webhook_service.logger:
-                        webhook_service.logger.warning(f"Webhook authentication required but no valid credentials provided from IP: {client_ip}")
-                    raise HTTPException(
-                        status_code=401,
-                        detail="Authentication required for webhook endpoint. Use 'ApiKey' or 'Bearer' authorization header.",
-                        headers={"WWW-Authenticate": "ApiKey, Bearer"}
-                    )
-                
-            # Log successful authentication
-            if webhook_service and webhook_service.logger:
-                webhook_service.logger.debug(f"Webhook authenticated successfully via {auth_method}")
-                
-    except ImportError:
-        # Web database not available, skip auth check
-        if webhook_service and webhook_service.logger:
-            webhook_service.logger.debug("Web database not available, skipping webhook auth check")
-        WebDatabaseManager = None  # Define to avoid IDE warning
-    except HTTPException:
-        # Re-raise HTTP exceptions
+        key_name = await authenticate_webhook(request)
+    except HTTPException as refused:
+        if refused.status_code == 401:
+            client_ip = request.client.host if request.client else "unknown"
+            webhook_service.logger.warning(f"Webhook refused: no valid API key from {client_ip}")
         raise
     except Exception as auth_error:
-        if webhook_service and webhook_service.logger:
-            webhook_service.logger.error(f"Error checking webhook auth: {str(auth_error)}")
-        # If we had an error and couldn't determine auth settings, fail closed for security
-        raise HTTPException(
-            status_code=500,
-            detail="Authentication service temporarily unavailable"
-        )
+        webhook_service.logger.error(f"Error checking webhook auth: {auth_error}")
+        raise HTTPException(status_code=500, detail="Authentication service temporarily unavailable")
+    if key_name:
+        webhook_service.logger.debug(f"Webhook authenticated with API key '{key_name}'")
 
     try:
         # Get raw body once - we'll use it for both debug logging and parsing

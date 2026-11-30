@@ -64,7 +64,8 @@ curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
 
 ### JWT Authentication
 
-The web interface and optionally the webhook endpoint use JWT (JSON Web Tokens) for authentication.
+The web interface uses JWT (JSON Web Tokens) for authentication; the webhook endpoint uses webhook API keys (see
+Webhook Authentication).
 
 #### Token Types
 
@@ -148,46 +149,21 @@ The webhook endpoint (`/webhook`) can optionally require authentication for enha
 1. **Via Web Interface:**
    - Navigate to Settings → Security
    - Enable "Require Webhook Authentication"
-   - Copy the displayed Bearer token
+   - Create a webhook API key in the list below it
 
 2. **Via API:**
    ```http
-   PUT /api/auth/settings
+   PUT /api/auth/settings?auth_enabled=true&require_webhook_auth=true
    Authorization: Bearer YOUR_ADMIN_TOKEN
-   Content-Type: application/json
-   
-   {
-     "require_webhook_auth": true
-   }
    ```
 
-#### Authentication Methods
+#### Authentication
 
-The webhook endpoint accepts multiple authentication methods:
+With webhook authentication on, every webhook sends a webhook API key:
 
-1. **API Keys** (Recommended)
-   - Format: `Authorization: ApiKey wh_xxxxx...`
-   - Never expire - perfect for service-to-service communication
-   - Can be revoked without affecting other systems
-   - Usage statistics tracked automatically
-
-2. **JWT Tokens**
-   - Format: `Authorization: Bearer eyJxxxxx...`
-   - Access Tokens (30-minute expiry)
-   - Refresh Tokens (7-day expiry) - Better for Jellyfin
-   - Compatible with web interface authentication
-
-#### Authentication Flow
-
-```python
-# Webhook authentication priority
-1. Check if webhook auth is enabled in settings
-2. Check Authorization header:
-   a. If starts with "ApiKey" → Validate API key
-   b. If starts with "Bearer" → Validate JWT token
-3. Track usage statistics for API keys
-4. Log successful authentication with method used
-```
+- Format: `Authorization: ApiKey wh_xxxxx...`
+- Keys do not expire, are revoked one at a time, and record their usage
+- Sign-in tokens (`Authorization: Bearer ...`) are not accepted, and a request without a valid key gets a 401
 
 ### Configuring Jellyfin Plugin
 
@@ -208,21 +184,10 @@ To configure the Jellyfin webhook plugin to authenticate with Jellynouncer:
 
 3. Add custom request headers:
    
-   **Recommended - API Key Authentication:**
    | Header Key | Header Value |
    |------------|--------------|
    | `Authorization` | `ApiKey YOUR_API_KEY_HERE` |
    | `Content-Type` | `application/json` |
-   
-   **Alternative - JWT Authentication:**
-   | Header Key | Header Value |
-   |------------|--------------|
-   | `Authorization` | `Bearer YOUR_JWT_TOKEN_HERE` |
-   | `Content-Type` | `application/json` |
-
-4. **Important:** 
-   - **API Keys** are recommended - they never expire and are purpose-built for webhooks
-   - If using JWT, use a **refresh token** (7-day expiry) rather than an access token (30-minute expiry)
 
 #### Step 3: Select Notification Types
 
@@ -248,7 +213,7 @@ The Jellyfin webhook plugin supports Handlebars templates. For Jellynouncer, use
 
 #### Getting Authentication Credentials
 
-**Option 1: Generate API Key (Recommended)**
+**In the web interface**
 1. Login to Jellynouncer web interface
 2. Navigate to Configuration → Web Interface
 3. Enable "Require Webhook Authentication"
@@ -256,7 +221,7 @@ The Jellyfin webhook plugin supports Handlebars templates. For Jellynouncer, use
 5. Save the key securely - it won't be shown again
 6. Use in Jellyfin: `Authorization: ApiKey wh_xxxxx...`
 
-**Option 2: Via API**
+**Through the API**
 ```bash
 # Generate API Key
 curl -X POST http://localhost:1985/api/webhook-keys \
@@ -271,16 +236,6 @@ curl -X POST http://localhost:1985/api/webhook-keys \
   "id": 1,
   "name": "Jellyfin Server"
 }
-```
-
-**Option 3: Use JWT Token**
-```bash
-# Login to get tokens
-curl -X POST http://localhost:1985/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"your_password"}'
-
-# Use the refresh_token (longer expiry) for Jellyfin
 ```
 
 ---

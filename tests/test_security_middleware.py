@@ -142,6 +142,7 @@ async def test_hsts_covers_this_host_only_and_the_policy_keeps_scripts_and_reque
 
     policy = dict(directive.strip().split(" ", 1) for directive in headers["content-security-policy"].split(";"))
     assert headers["strict-transport-security"] == "max-age=31536000"
+    assert headers["x-xss-protection"] == "0"
     assert (policy["script-src"], policy["connect-src"]) == ("'self'", "'self'")
 
 

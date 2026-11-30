@@ -86,7 +86,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Add security headers
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
+        # The browser XSS filter this header once enabled could itself be abused; "0" turns it off, and the
+        # Content-Security-Policy below is the protection
+        response.headers["X-XSS-Protection"] = "0"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = (
             "geolocation=(), microphone=(), camera=(), "
@@ -126,11 +128,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             "/api/auth/login": 10,  # 10 login attempts per minute (still restrictive for security)
             "/api/auth/register": 5,  # 5 registrations per minute
             "/api/auth/refresh": 30,  # 30 refreshes per minute
-            # Removed /api/config limit - it's now exempt and uses the general limit
         }
         
-        # Start cleanup task
-        asyncio.create_task(self._cleanup_old_requests())
+        # The loop keeps only weak references to tasks, so the middleware holds its cleanup task
+        self._cleanup_task = asyncio.create_task(self._cleanup_old_requests())
     
     async def _cleanup_old_requests(self):
         """Periodically clean up old request records"""
@@ -224,8 +225,8 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
         # Requests wait for the ban database, and the bans it holds, before they are checked
         self._database_ready = asyncio.create_task(self._init_db())
         
-        # Start cleanup task
-        asyncio.create_task(self._cleanup_bans())
+        # The loop keeps only weak references to tasks, so the middleware holds its cleanup task
+        self._cleanup_task = asyncio.create_task(self._cleanup_bans())
     
     async def _init_db(self):
         """Initialize fail2ban database"""

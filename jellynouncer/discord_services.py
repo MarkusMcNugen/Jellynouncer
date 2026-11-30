@@ -62,6 +62,19 @@ def webhook_label(url: Optional[str]) -> str:
     return f"webhook {match.group(1)}" if match else "webhook"
 
 
+# What became of one webhook request: Discord took it; Discord asked us to wait (429); it may work later (5xx, timeout,
+# connection error); or Discord refused it for good (any other 4xx: unknown webhook, bad payload)
+SENT, RATE_LIMITED, RETRY, FAILED = "sent", "rate_limited", "retry", "failed"
+
+
+def retry_after_seconds(value: Optional[str]) -> float:
+    """The wait a Retry-After header asks for; Discord sends decimal seconds. An unreadable value waits 60 s."""
+    try:
+        return max(float(value), 0.0)
+    except (TypeError, ValueError):
+        return 60.0
+
+
 def shipped_template_name(setting: str) -> str:
     """The file name TemplatesConfig gives a template setting by default."""
     return TemplatesConfig.model_fields[setting].default
@@ -609,68 +622,45 @@ class DiscordNotifier:
         
         while True:
             try:
-                # Get notification from queue (blocks until item available)
                 notification = await self.notification_queue.get()
                 self.queue_stats['current_queue_size'] = self.notification_queue.qsize()
-                
-                # Extract notification data
                 webhook_url = notification['webhook_url']
-                data = notification['data']
                 item_name = notification.get('item_name', 'Unknown')
                 retry_count = notification.get('retry_count', 0)
-                
-                # Check rate limiting
-                if await self.is_rate_limited(webhook_url):
-                    # Calculate wait time
-                    rate_limit_info = self.rate_limits.get(webhook_url, {})
-                    wait_time = max(0.0, rate_limit_info.get('blocked_until', 0) - time.time())
-                    
-                    if wait_time > 0:
-                        self.logger.debug(f"Rate limited, waiting {wait_time:.1f}s for {item_name}")
+
+                # Not due yet (a retry's backoff, or a webhook that is rate limited): back in the queue, with a short
+                # pause so waiting notifications do not spin while the others keep moving
+                wait_time = notification.get('not_before', 0) - time.time()
+                if wait_time > 0 or await self.is_rate_limited(webhook_url):
+                    if wait_time <= 0:
                         self.queue_stats['rate_limit_hits'] += 1
-                        
-                        # Re-queue with same retry count (rate limit doesn't count as retry)
-                        notification['retry_count'] = retry_count
-                        await self.notification_queue.put(notification)
-                        
-                        # Wait before processing next item
-                        await asyncio.sleep(min(wait_time, 5))  # Check every 5 seconds max
-                        continue
-                
-                # Attempt to send the notification
-                success = await self.send_webhook(webhook_url, data)
-                
-                if success:
+                    self._requeue(notification)
+                    await asyncio.sleep(min(wait_time, 1.0) if wait_time > 0 else 1.0)
+                    continue
+
+                outcome = await self.send_webhook(webhook_url, notification['data'])
+                if outcome == SENT:
                     self.queue_stats['total_sent'] += 1
                     self.logger.debug(f"Successfully sent queued notification for {item_name}")
+                elif outcome == RATE_LIMITED:
+                    # Discord's wait is kept as the webhook's blocked_until; a rate limit is not a failed attempt
+                    self._requeue(notification)
+                elif outcome == RETRY and retry_count < self.max_retries:
+                    retry_count += 1
+                    retry_delay = self.retry_delay * (2 ** (retry_count - 1))  # Exponential backoff
+                    self.logger.warning(f"Failed to send notification for {item_name}, "
+                                        f"retry {retry_count}/{self.max_retries} in {retry_delay}s")
+                    notification['retry_count'] = retry_count
+                    notification['not_before'] = time.time() + retry_delay
+                    self.queue_stats['total_retried'] += 1
+                    self._requeue(notification)
                 else:
-                    # Handle failure with retry logic
-                    if retry_count < self.max_retries:
-                        retry_count += 1
-                        retry_delay = self.retry_delay * (2 ** (retry_count - 1))  # Exponential backoff
-                        
-                        self.logger.warning(
-                            f"Failed to send notification for {item_name}, "
-                            f"retry {retry_count}/{self.max_retries} in {retry_delay}s"
-                        )
-                        
-                        # Re-queue with increased retry count
-                        notification['retry_count'] = retry_count
-                        notification['retry_after'] = time.time() + retry_delay
-                        
-                        self.queue_stats['total_retried'] += 1
-                        
-                        # Wait before re-queuing to implement backoff
-                        await asyncio.sleep(retry_delay)
-                        await self.notification_queue.put(notification)
-                    else:
-                        # Max retries reached, notification is lost
-                        self.queue_stats['total_failed'] += 1
-                        self.logger.error(
-                            f"Failed to send notification for {item_name} after "
-                            f"{self.max_retries} retries - notification dropped"
-                        )
-                
+                    # Refused for good (FAILED), or still failing after every retry
+                    self.queue_stats['total_failed'] += 1
+                    self.logger.error(f"Failed to send notification for {item_name} "
+                                      f"({'after ' + str(self.max_retries) + ' retries' if outcome == RETRY else 'refused'})"
+                                      f" - notification dropped")
+
                 # Small delay between notifications to prevent overwhelming Discord
                 await asyncio.sleep(0.5)
                 
@@ -939,33 +929,58 @@ class DiscordNotifier:
             "username": "Jellynouncer"
         }
 
-        if await self.is_rate_limited(webhook_url):
-            if self.notification_queue.full():
-                self.logger.error(f"Notification queue is full ({self.max_queue_size} items), dropping notification for {label}")
-                self.queue_stats['total_failed'] += 1
-                return {"success": False, "error": "Queue full", "webhook_url": webhook_url}
-            await self.notification_queue.put({
-                'webhook_url': webhook_url,
-                'data': webhook_data,
-                'item_name': label,
-                'retry_count': 0,
-                'queued_at': time.time()
-            })
-            self.queue_stats['total_queued'] += 1
-            self.queue_stats['current_queue_size'] = self.notification_queue.qsize()
-            self.logger.info(f"Rate limited - queued notification for {label} (queue size: {self.notification_queue.qsize()})")
-            return {
-                "success": True,
-                "queued": True,
-                "message": "Notification queued due to rate limit",
-                "queue_size": self.notification_queue.qsize(),
-                "webhook_url": webhook_url
-            }
+        return await self._send_or_queue(webhook_url, webhook_data, label)
 
-        if await self.send_webhook(webhook_url, webhook_data):
-            self.logger.info(f"Discord notification sent for {label}")
-            return {"success": True, "message": f"Notification sent for {label}", "webhook_url": webhook_url}
-        return {"success": False, "error": "Webhook request failed", "webhook_url": webhook_url}
+    async def _send_or_queue(self, webhook_url: str, body: Dict[str, Any], label: str) -> Dict[str, Any]:
+        """Sends a webhook body now, or queues it while the webhook is rate limited or after Discord asks to wait or
+        fails for a reason that may pass; a request Discord refuses for good fails."""
+        if not await self.is_rate_limited(webhook_url):
+            outcome = await self.send_webhook(webhook_url, body)
+            if outcome == SENT:
+                self.logger.info(f"Discord notification sent for {label}")
+                return {"success": True, "message": f"Notification sent for {label}", "webhook_url": webhook_url}
+            if outcome == FAILED:
+                return {"success": False, "error": "Webhook request failed", "webhook_url": webhook_url}
+            if outcome == RETRY:
+                return self._enqueue(webhook_url, body, label, retry_count=1,
+                                     not_before=time.time() + self.retry_delay)
+        return self._enqueue(webhook_url, body, label)
+
+    def _enqueue(self, webhook_url: str, body: Dict[str, Any], label: str, retry_count: int = 0,
+                 not_before: float = 0.0) -> Dict[str, Any]:
+        """Queues a webhook body for the queue processor, or drops it, counted, when the queue is full."""
+        if self.notification_queue.full():
+            self.logger.error(f"Notification queue is full ({self.max_queue_size} items), dropping notification for {label}")
+            self.queue_stats['total_failed'] += 1
+            return {"success": False, "error": "Queue full", "webhook_url": webhook_url}
+        self.notification_queue.put_nowait({
+            'webhook_url': webhook_url,
+            'data': body,
+            'item_name': label,
+            'retry_count': retry_count,
+            'not_before': not_before,
+            'queued_at': time.time()
+        })
+        self.queue_stats['total_queued'] += 1
+        self.queue_stats['current_queue_size'] = self.notification_queue.qsize()
+        self.logger.info(f"Queued notification for {label} until Discord takes it (queue size: {self.notification_queue.qsize()})")
+        return {
+            "success": True,
+            "queued": True,
+            "message": "Notification queued until Discord takes it",
+            "queue_size": self.notification_queue.qsize(),
+            "webhook_url": webhook_url
+        }
+
+    def _requeue(self, notification: Dict[str, Any]) -> None:
+        """Puts a notification back for the queue processor without waiting: when producers have filled the queue
+        it is dropped, counted, rather than blocking the processor on its own queue."""
+        try:
+            self.notification_queue.put_nowait(notification)
+        except asyncio.QueueFull:
+            self.queue_stats['total_failed'] += 1
+            self.logger.error(f"Notification queue is full, dropped the notification for "
+                              f"{notification.get('item_name', 'Unknown')}")
 
     async def _add_to_batch(self, webhook_url: str, mode: str, delay_seconds: float, max_items: int,
                             pending: PendingNotification) -> int:
@@ -1087,21 +1102,12 @@ class DiscordNotifier:
                 self.logger.error("No default webhook configured for server status notification")
                 return False
 
-            # Check rate limiting
-            if await self.is_rate_limited(webhook_url):
-                self.logger.warning(f"Rate limited for server status notification")
-                return False
-
-            # Send the webhook using existing infrastructure
-            success = await self.send_webhook(webhook_url, embed_data)
-
-            if success:
-                status_type = "online" if template_data.get("is_online") else "offline"
-                self.logger.info(f"Server status notification sent: {status_type}")
-            else:
+            # Sent now, or queued while the webhook is rate limited or Discord asks to wait
+            status_type = "online" if template_data.get("is_online") else "offline"
+            result = await self._send_or_queue(webhook_url, embed_data, f"server status ({status_type})")
+            if not result["success"]:
                 self.logger.error("Failed to send server status notification to Discord")
-
-            return success
+            return result["success"]
 
         except Exception as e:
             self.logger.error(f"Error sending server status notification: {e}", exc_info=True)
@@ -1655,7 +1661,7 @@ class DiscordNotifier:
 
         return False
 
-    async def send_webhook(self, webhook_url: str, data: Dict[str, Any]) -> bool:
+    async def send_webhook(self, webhook_url: str, data: Dict[str, Any]) -> str:
         """
         Send webhook request to Discord with comprehensive debug logging and error handling.
 
@@ -1668,11 +1674,11 @@ class DiscordNotifier:
             data (Dict[str, Any]): Webhook payload data
 
         Returns:
-            bool: True if webhook sent successfully, False otherwise
+            str: SENT, RATE_LIMITED (the webhook is blocked until Discord's Retry-After), RETRY or FAILED
         """
         if not self.session:
             self.logger.error("HTTP session not initialized")
-            return False
+            return FAILED
 
         item_name = "Unknown"
 
@@ -1717,19 +1723,13 @@ class DiscordNotifier:
                 if response.status == 200 or response.status == 204:
                     self.logger.info(f"✅ Discord webhook sent successfully for: {item_name}")
                     self.logger.debug("✅ Webhook sent successfully")
-                    return True
+                    return SENT
                 elif response.status == 429:  # Rate limited
-                    # Parse rate limit headers if available
-                    retry_after = response.headers.get('Retry-After', '60')
-                    try:
-                        retry_seconds = int(retry_after)
-                    except ValueError:
-                        retry_seconds = 60
-
+                    retry_seconds = retry_after_seconds(response.headers.get('Retry-After'))
                     self.rate_limits[webhook_url]["blocked_until"] = now + retry_seconds
                     self.logger.warning(
-                        f"⏳ Discord rate limit hit for {item_name}, blocked for {retry_seconds} seconds")
-                    return False
+                        f"⏳ Discord rate limit hit for {item_name}, blocked for {retry_seconds:.1f} seconds")
+                    return RATE_LIMITED
                 else:
                     # Enhanced error response handling
                     error_text = await response.text()
@@ -1753,17 +1753,17 @@ class DiscordNotifier:
                     except Exception as parse_error:
                         self.logger.debug(f"  - Could not parse error as JSON: {parse_error}")
 
-                    return False
+                    return RETRY if response.status >= 500 else FAILED
 
         except asyncio.TimeoutError:
             self.logger.error(f"⏰ Webhook request timed out for: {item_name}")
-            return False
+            return RETRY
         except aiohttp.ClientError as e:
             self.logger.error(f"🌐 Webhook request failed for {item_name}: {e}")
-            return False
+            return RETRY
         except Exception as e:
             self.logger.error(f"💥 Unexpected error sending webhook for {item_name}: {e}", exc_info=True)
-            return False
+            return FAILED
 
     async def validate_all_templates(self) -> Dict[str, Any]:
         """

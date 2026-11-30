@@ -41,7 +41,7 @@ def make_notifier(grouping=None, webhooks=None, templates_dir=SHIPPED_TEMPLATES,
 
     async def record(webhook_url, data):
         notifier.sent.append((webhook_url, data))
-        return True
+        return "sent"
 
     notifier.thumbnail_manager.get_thumbnail_url = no_thumbnail
     notifier.send_webhook = record

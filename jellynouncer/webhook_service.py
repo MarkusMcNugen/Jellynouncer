@@ -589,7 +589,7 @@ class WebhookService:
                             item_type=media_item.item_type,
                             event_type="upgraded",
                             status="sent" if notification_result.get("success") else "failed",
-                            discord_webhook=notification_result.get("webhook_url"),
+                            discord_webhook=notification_result.get("webhook_name"),
                             error_message=notification_result.get("error") if not notification_result.get("success") else None,
                             processing_time_ms=int((time.time() - start_time) * 1000),
                             metadata={"changes": changes} if changes else None
@@ -665,7 +665,7 @@ class WebhookService:
                         item_type=media_item.item_type,
                         event_type="new",
                         status="sent" if notification_result.get("success") else "failed",
-                        discord_webhook=notification_result.get("webhook_url"),
+                        discord_webhook=notification_result.get("webhook_name"),
                         error_message=notification_result.get("error") if not notification_result.get("success") else None,
                         processing_time_ms=int((time.time() - start_time) * 1000),
                         metadata=metadata
@@ -2098,7 +2098,7 @@ class WebhookService:
                         item_type=media_item.item_type,
                         event_type="upgraded",
                         status="sent" if notification_result.get("success") else "failed",
-                        discord_webhook=notification_result.get("webhook_url"),
+                        discord_webhook=notification_result.get("webhook_name"),
                         error_message=notification_result.get("error") if not notification_result.get("success") else None,
                         processing_time_ms=int((time.time() - start_time) * 1000),
                         metadata={"changes": changes} if changes else None
@@ -2147,7 +2147,7 @@ class WebhookService:
                     item_type=media_item.item_type,
                     event_type="new",
                     status="sent" if notification_result.get("success") else "failed",
-                    discord_webhook=notification_result.get("webhook_url"),
+                    discord_webhook=notification_result.get("webhook_name"),
                     error_message=notification_result.get("error") if not notification_result.get("success") else None,
                     processing_time_ms=int((time.time() - start_time) * 1000)
                 )
@@ -2209,7 +2209,7 @@ class WebhookService:
                     item_type=payload.ItemType,
                     event_type="deleted",
                     status="sent" if notification_result.get("success") else "failed",
-                    discord_webhook=notification_result.get("webhook_url"),
+                    discord_webhook=notification_result.get("webhook_name"),
                     error_message=notification_result.get("error") if not notification_result.get("success") else None,
                     processing_time_ms=int((time.time() - start_time) * 1000)
                 )

@@ -185,6 +185,19 @@ async def test_routing_prefers_the_type_webhook_then_the_default():
     assert [url for url, _ in notifier.sent] == [MOVIES_URL, DEFAULT_URL]
 
 
+async def test_a_result_names_the_webhook_it_was_routed_to():
+    webhooks = {
+        "default": WebhookConfig(name="General", url=DEFAULT_URL, enabled=True),
+        "movies": WebhookConfig(name="Movies", url=MOVIES_URL, enabled=True),
+    }
+    notifier = make_notifier(webhooks=webhooks)
+
+    movie_result = await notifier.send_notification(movie("Heat"), "new_item")
+    episode_result = await notifier.send_notification(episode("Pilot"), "new_item")
+
+    assert (movie_result["webhook_name"], episode_result["webhook_name"]) == ("movies", "default")
+
+
 async def test_grouping_follows_the_webhook_that_is_used():
     webhooks = {
         "default": WebhookConfig(name="General", url=DEFAULT_URL, enabled=True,

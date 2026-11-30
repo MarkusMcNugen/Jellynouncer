@@ -862,7 +862,7 @@ class DiscordNotifier:
                 logger.error(f"Notification failed: {result['error']}")
             ```
         """
-        webhook_url = None
+        webhook_key = webhook_url = None
 
         try:
             webhook_key, webhook_url = self._route(item.item_type)
@@ -871,7 +871,8 @@ class DiscordNotifier:
                 return {
                     "success": False,
                     "error": f"No webhook configured for media type: {item.item_type}",
-                    "webhook_url": None
+                    "webhook_url": None,
+                    "webhook_name": None
                 }
 
             thumbnail_url = await self._thumbnail_for(item)
@@ -886,18 +887,22 @@ class DiscordNotifier:
                     "batched": True,
                     "batch_size": batch_size,
                     "message": f"Notification for {item.name} added to its {mode} group",
-                    "webhook_url": webhook_url
+                    "webhook_url": webhook_url,
+                    "webhook_name": webhook_key
                 }
 
             embed_data = await self.render_embed(item, action, thumbnail_url, changes, metadata)
-            return await self._deliver(webhook_url, embed_data, item.name)
+            result = await self._deliver(webhook_url, embed_data, item.name)
+            result["webhook_name"] = webhook_key
+            return result
 
         except Exception as e:
             self.logger.error(f"Error sending Discord notification: {e}", exc_info=True)
             return {
                 "success": False,
                 "error": str(e),
-                "webhook_url": webhook_url
+                "webhook_url": webhook_url,
+                "webhook_name": webhook_key
             }
 
     async def _thumbnail_for(self, item: MediaItem) -> Optional[str]:

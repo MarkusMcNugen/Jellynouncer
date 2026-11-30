@@ -15,6 +15,33 @@ async def test_a_notification_is_recorded_in_utc_with_its_offset(web_db):
     assert abs(datetime.now(timezone.utc) - recorded) < timedelta(minutes=1)
 
 
+async def test_a_stored_webhook_url_is_removed_when_the_database_opens(tmp_path):
+    path = tmp_path / "web.db"
+    earlier = WebDatabaseManager(path)
+    await earlier.initialize()
+    with earlier._connect() as conn:
+        conn.execute("INSERT INTO notification_history (item_id, item_name, event_type, status, discord_webhook, "
+                     "timestamp) VALUES ('a', 'A', 'new', 'sent', 'https://discord.com/api/webhooks/1/token', ?)",
+                     (datetime.now(timezone.utc).isoformat(),))
+
+    reopened = WebDatabaseManager(path)
+    await reopened.initialize()
+
+    [notification] = await reopened.get_recent_notifications(limit=10, hours=1)
+    assert notification["discord_webhook"] is None
+
+
+async def test_sent_notifications_are_counted_under_their_webhook_name(web_db):
+    for name in ("movies", "tv", "default", "movies"):
+        await web_db.add_notification_to_history(item_id=name, item_name=name, item_type="Movie",
+                                                 event_type="new", status="sent", discord_webhook=name)
+
+    with web_db._connect() as conn:
+        counts = conn.execute("SELECT SUM(sent_to_movies), SUM(sent_to_tv), SUM(sent_to_default) "
+                              "FROM notification_stats").fetchone()
+    assert counts == (2, 1, 1)
+
+
 async def test_a_local_time_row_is_converted_to_utc_when_the_database_opens(tmp_path):
     path = tmp_path / "web.db"
     earlier = WebDatabaseManager(path)

@@ -233,6 +233,9 @@ class WebDatabaseManager:
                 ON notification_history(item_id)
             """)
 
+            # History names the webhook a notification went to; a row holding the webhook's URL loses it
+            conn.execute("UPDATE notification_history SET discord_webhook = NULL WHERE discord_webhook LIKE 'http%'")
+
             # History timestamps are UTC with an offset; a row in the server's local time without one is converted
             for row_id, stamp in conn.execute("SELECT id, timestamp FROM notification_history").fetchall():
                 try:
@@ -946,7 +949,7 @@ class WebDatabaseManager:
             item_name: Name of the item
             item_type: Type of media (Movie, Episode, etc.)
             event_type: Type of event (new, upgraded, deleted)
-            discord_webhook: Webhook URL used (optional)
+            discord_webhook: Name of the webhook the notification was routed to, never its URL (optional)
             status: Status of notification (pending, sent, failed)
             error_message: Error message if failed
             processing_time_ms: Processing time in milliseconds
@@ -1149,20 +1152,14 @@ class WebDatabaseManager:
             return conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
     
     async def _update_channel_routing_stats(self, discord_webhook: str, item_type: str = None):
-        """Update channel routing statistics based on webhook URL"""
+        """Counts a sent notification under the webhook it was routed to: movies, tv, music, or default for any
+        other webhook name."""
         from datetime import datetime, timezone
-        
-        # Determine which channel was used based on webhook URL
+
         channel_field = None
         if discord_webhook:
-            if 'movies' in discord_webhook.lower() or 'Fj6s' in discord_webhook:
-                channel_field = "sent_to_movies"
-            elif 'tv' in discord_webhook.lower() or 'sQl2' in discord_webhook:
-                channel_field = "sent_to_tv"
-            elif 'music' in discord_webhook.lower():
-                channel_field = "sent_to_music"
-            else:
-                channel_field = "sent_to_default"
+            channel_field = {"movies": "sent_to_movies", "tv": "sent_to_tv", "music": "sent_to_music"}.get(
+                discord_webhook, "sent_to_default")
         
         if channel_field:
             now = datetime.now(timezone.utc)
@@ -1171,16 +1168,12 @@ class WebDatabaseManager:
             
             import aiosqlite
             async with aiosqlite.connect(self.db_path) as db:
-                # First, try to insert a new record for this hour
-                try:
-                    await db.execute(
-                        """INSERT INTO notification_stats (hour_bucket, day_bucket) 
-                           VALUES (?, ?)""",
-                        (hour_bucket, day_bucket)
-                    )
-                except:
-                    # Record already exists for this hour, that's fine
-                    pass
+                # One row per hour: create it only when the hour has none
+                await db.execute(
+                    "INSERT INTO notification_stats (hour_bucket, day_bucket) "
+                    "SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM notification_stats WHERE hour_bucket = ?)",
+                    (hour_bucket, day_bucket, hour_bucket)
+                )
                 
                 # Update the channel routing counter
                 await db.execute(

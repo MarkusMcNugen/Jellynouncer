@@ -1046,6 +1046,8 @@ class DatabaseManager:
                 stats.get('last_error'),
                 datetime.now(timezone.utc).isoformat()
             ))
+            # Only the newest snapshot is read, so it is the only one kept
+            await db.execute("DELETE FROM jellyfin_stats WHERE id < (SELECT MAX(id) FROM jellyfin_stats)")
             await db.commit()
     
     async def get_latest_jellyfin_stats(self) -> Optional[Dict[str, Any]]:

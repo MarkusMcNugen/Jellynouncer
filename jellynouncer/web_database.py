@@ -382,9 +382,22 @@ class WebDatabaseManager:
                 CREATE INDEX IF NOT EXISTS idx_jellyfin_stats_timestamp 
                 ON jellyfin_stats(timestamp DESC)
             """)
+
+            # One Jellyfin statistics snapshot is kept; older ones are removed
+            pruned_snapshots = conn.execute(
+                "DELETE FROM jellyfin_stats WHERE id < (SELECT MAX(id) FROM jellyfin_stats)").rowcount
             
             conn.commit()
         
+        if pruned_snapshots:
+            # VACUUM gives the removed rows' space back to the disk; it cannot run inside a transaction
+            vacuum = sqlite3.connect(self.db_path, isolation_level=None)
+            try:
+                vacuum.execute("VACUUM")
+            finally:
+                vacuum.close()
+            logger.info(f"Removed {pruned_snapshots} old Jellyfin statistics snapshots and compacted the web database")
+
         self.initialized = True
         logger.info(f"Web database initialized at {self.db_path}")
     
@@ -1120,6 +1133,8 @@ class WebDatabaseManager:
                 system_info,
                 datetime.now(timezone.utc).isoformat()
             ))
+            # Only the newest snapshot is read, so it is the only one kept
+            await db.execute("DELETE FROM jellyfin_stats WHERE id < (SELECT MAX(id) FROM jellyfin_stats)")
             await db.commit()
             logger.debug(f"Saved Jellyfin stats: {stats.get('total_items', 0)} total items, {stats.get('season_count', 0)} seasons")
     

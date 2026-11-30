@@ -30,22 +30,3 @@ export const LazyBar = (props) => (
     <Bar {...props} />
   </Suspense>
 );
-
-// Also lazy load the Chart.js registration
-export const registerChartJS = async () => {
-  const ChartJS = await import('chart.js').then(m => m.Chart);
-  const modules = await Promise.all([
-    import('chart.js').then(m => m.CategoryScale),
-    import('chart.js').then(m => m.LinearScale),
-    import('chart.js').then(m => m.PointElement),
-    import('chart.js').then(m => m.LineElement),
-    import('chart.js').then(m => m.BarElement),
-    import('chart.js').then(m => m.ArcElement),
-    import('chart.js').then(m => m.Title),
-    import('chart.js').then(m => m.Tooltip),
-    import('chart.js').then(m => m.Legend),
-    import('chart.js').then(m => m.Filler),
-  ]);
-  
-  ChartJS.register(...modules);
-};

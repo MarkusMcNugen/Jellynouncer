@@ -24,14 +24,11 @@ const apiClient = axios.create({
 // Request interceptor to add auth token
 apiClient.interceptors.request.use(
   (config) => {
-    // Log the outgoing request
+    // Method and path only: headers carry the bearer token and bodies carry passwords
     logger.debug('API Request', {
       method: config.method?.toUpperCase(),
       url: config.url,
-      baseURL: config.baseURL,
-      fullURL: config.baseURL + config.url,
-      hasToken: !!localStorage.getItem('access_token'),
-      headers: config.headers
+      baseURL: config.baseURL
     });
     
     // Get token from localStorage if auth is enabled
@@ -89,7 +86,7 @@ apiClient.interceptors.response.use(
           originalRequest.headers.Authorization = `Bearer ${access_token}`;
           return apiClient(originalRequest);
         }
-      } catch (refreshError) {
+      } catch {
         // Refresh failed, redirect to login if auth is enabled
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');

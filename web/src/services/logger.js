@@ -19,8 +19,38 @@ import log from 'loglevel';
 const LOG_BATCH_SIZE = 20; // Number of logs to batch before sending
 const LOG_BATCH_INTERVAL = 5000; // Send logs every 5 seconds
 const MAX_STORED_LOGS = 100; // Maximum logs to store in localStorage
-const LOG_STORAGE_KEY = 'jellynouncer_pending_logs';
+const LOG_STORAGE_KEY = 'jellynouncer_pending_logs_redacted';
+// Entries stored under this key may hold unredacted secrets; they are deleted unsent.
+const UNREDACTED_LOG_STORAGE_KEY = 'jellynouncer_pending_logs';
 const SESSION_ID_KEY = 'jellynouncer_session_id';
+const REDACTED = '[redacted]';
+
+// Keys whose values never leave the browser: passwords, tokens, secrets, API keys, PINs, credentials,
+// cookies, authorization headers and Discord webhook URLs.
+export function isSecretKey(key) {
+  return /passw|passphrase|token|secret|authori[sz]ation|api[-_]?key|credential|cookie|discord_webhook|webhook_?url/i
+    .test(key)
+    || /(^|[-_])pin$/i.test(key) || /[a-z]Pin$/.test(key);
+}
+
+// JSON.stringify replacer that replaces every value stored under a secret key, and the body, parameters and
+// headers of an axios request config (an axios error's toJSON includes its request config). An Error becomes
+// its name, message and stack.
+export function redactSecrets(key, value) {
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message, stack: value.stack };
+  }
+  if (!key) {
+    return value;
+  }
+  if (isSecretKey(key)) {
+    return REDACTED;
+  }
+  const holder = this;
+  const isRequestConfig = holder !== null && typeof holder === 'object'
+    && 'method' in holder && 'url' in holder && 'headers' in holder;
+  return isRequestConfig && ['data', 'params', 'headers'].includes(key) ? REDACTED : value;
+}
 
 class ClientLogger {
   constructor() {
@@ -31,9 +61,7 @@ class ClientLogger {
     this.isSending = false;
     this.configLogLevel = null;
     
-    // Configure loglevel based on environment
     // Default to 'info', will be updated from backend config
-    const isDev = import.meta.env.DEV;
     const urlParams = new URLSearchParams(window.location.search);
     const debugParam = urlParams.get('debug');
     
@@ -130,16 +158,17 @@ class ClientLogger {
   }
   
   setupInterceptors() {
-    // Intercept all log methods
-    ['debug', 'info', 'warn', 'error'].forEach(level => {
-      log[level] = (...args) => {
-        // Call original method for console output
-        this.originalMethods[level](...args);
-        
-        // Add to queue for server sending
-        this.addToQueue(level, args);
+    // loglevel builds a method through methodFactory only for the levels it enables, and rebuilds them on
+    // every setLevel, so an entry is queued for the server only when it is at or above the active level.
+    const consoleFactory = log.methodFactory;
+    log.methodFactory = (methodName, logLevel, loggerName) => {
+      const writeToConsole = consoleFactory(methodName, logLevel, loggerName);
+      return (...args) => {
+        writeToConsole(...args);
+        this.addToQueue(methodName, args);
       };
-    });
+    };
+    log.rebuild();
   }
   
   setupEventListeners() {
@@ -196,7 +225,7 @@ class ClientLogger {
       timestamp: new Date().toISOString(),
       level: level.toUpperCase(),
       sessionId: this.sessionId,
-      url: window.location.href,
+      url: window.location.origin + window.location.pathname,
       message: this.formatMessage(args),
       metadata: this.extractMetadata(args),
       userAgent: navigator.userAgent
@@ -211,31 +240,30 @@ class ClientLogger {
   }
   
   formatMessage(args) {
-    // Convert arguments to string message
+    // Convert arguments to string message, with secret values redacted
     return args.map(arg => {
       if (typeof arg === 'object') {
         try {
-          return JSON.stringify(arg, null, 2);
-        } catch (e) {
+          return JSON.stringify(arg, redactSecrets, 2);
+        } catch {
           return String(arg);
         }
       }
       return String(arg);
     }).join(' ');
   }
-  
+
   extractMetadata(args) {
-    // Extract any object arguments as metadata
-    const metadata = {};
-    args.forEach((arg, index) => {
-      if (typeof arg === 'object' && arg !== null) {
-        if (index === args.length - 1 && !Array.isArray(arg)) {
-          // Last argument is often metadata object
-          Object.assign(metadata, arg);
-        }
-      }
-    });
-    return metadata;
+    // The last argument, when it is a plain object, is the entry's metadata, with secret values redacted
+    const last = args[args.length - 1];
+    if (typeof last !== 'object' || last === null || Array.isArray(last)) {
+      return {};
+    }
+    try {
+      return JSON.parse(JSON.stringify(last, redactSecrets));
+    } catch {
+      return {};
+    }
   }
   
   startBatchTimer() {
@@ -248,6 +276,7 @@ class ClientLogger {
   
   loadPendingLogs() {
     try {
+      localStorage.removeItem(UNREDACTED_LOG_STORAGE_KEY);
       const stored = localStorage.getItem(LOG_STORAGE_KEY);
       if (stored) {
         const pendingLogs = JSON.parse(stored);
@@ -446,10 +475,6 @@ const logger = new ClientLogger();
  * @property {function(string, Object=): void} logUserAction - Log user action
  * @property {function(): void} destroy - Clean up logger
  */
-
-/** @type {Logger} */
-// @ts-ignore
-const typedLogger = logger;
 
 // Expose debug control functions for browser console
 if (typeof window !== 'undefined') {

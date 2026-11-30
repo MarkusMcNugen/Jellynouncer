@@ -24,13 +24,9 @@ api.interceptors.request.use(
     // Start timing
     requestTimings.set(requestId, performance.now())
     
-    // Log the request
+    // Method, path and parameter names only: bodies, parameter values and headers carry passwords and tokens
     logger.debug(`API Request: ${config.method?.toUpperCase()} ${config.url}`, {
-      method: config.method,
-      url: config.url,
-      params: config.params,
-      data: config.data,
-      headers: config.headers,
+      paramNames: Object.keys(config.params || {}),
       requestId
     })
     

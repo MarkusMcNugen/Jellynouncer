@@ -920,11 +920,11 @@ const Config = () => {
                             Security Notice
                           </h3>
                           <div className="mt-1 text-sm text-yellow-700 dark:text-yellow-400">
-                            <p>Setting host to "0.0.0.0" makes the webhook service accessible from all network interfaces.</p>
+                            <p>Setting host to <code>0.0.0.0</code> makes the webhook service accessible from all network interfaces.</p>
                             <ul className="list-disc list-inside mt-1">
-                              <li>For local-only access, use "127.0.0.1"</li>
-                              <li>Ensure proper firewall configuration when using "0.0.0.0"</li>
-                              <li>Docker containers typically require "0.0.0.0" for external access</li>
+                              <li>For local-only access, use <code>127.0.0.1</code></li>
+                              <li>Ensure proper firewall configuration when using <code>0.0.0.0</code></li>
+                              <li>Docker containers typically require <code>0.0.0.0</code> for external access</li>
                             </ul>
                           </div>
                         </div>
@@ -1195,11 +1195,11 @@ const Config = () => {
                             Security Notice
                           </h3>
                           <div className="mt-1 text-sm text-yellow-700 dark:text-yellow-400">
-                            <p>Setting host to "0.0.0.0" makes the service accessible from all network interfaces.</p>
+                            <p>Setting host to <code>0.0.0.0</code> makes the service accessible from all network interfaces.</p>
                             <ul className="list-disc list-inside mt-1">
-                              <li>For local-only access, use "127.0.0.1"</li>
-                              <li>Ensure proper firewall configuration when using "0.0.0.0"</li>
-                              <li>Docker containers typically require "0.0.0.0" for external access</li>
+                              <li>For local-only access, use <code>127.0.0.1</code></li>
+                              <li>Ensure proper firewall configuration when using <code>0.0.0.0</code></li>
+                              <li>Docker containers typically require <code>0.0.0.0</code> for external access</li>
                             </ul>
                           </div>
                         </div>

@@ -1,8 +1,7 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, TvIcon, FolderIcon, PhotoIcon, BookOpenIcon } from '@heroicons/react/24/outline'
-import { apiService } from '../../services/api'
-import logger from '../../services/logger'
+import useItemMetadata from '../../hooks/useItemMetadata'
 
 const getIcon = (type) => {
   switch(type?.toLowerCase()) {
@@ -15,43 +14,7 @@ const getIcon = (type) => {
 }
 
 export default function GenericMediaModal({ isOpen, onClose, notification }) {
-  const [metadata, setMetadata] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    if (isOpen && notification?.item_id && notification.event_type !== 'deleted') {
-      fetchMetadata()
-    } else if (notification?.event_type === 'deleted') {
-      setMetadata({
-        name: notification.item_name,
-        type: notification.item_type?.toLowerCase(),
-        deleted: true
-      })
-    }
-  }, [isOpen, notification])
-
-  const fetchMetadata = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      logger.debug(`Fetching metadata for ${notification.item_type} ${notification.item_id}`)
-      
-      const response = await apiService.get(`/jellyfin/item/${notification.item_id}`)
-      setMetadata(response.data)
-      logger.debug('Metadata fetched successfully', response.data)
-    } catch (err) {
-      logger.error('Failed to fetch metadata:', err)
-      setError(err.message)
-      setMetadata({
-        name: notification.item_name,
-        type: notification.item_type?.toLowerCase(),
-        error: true
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, notification?.item_type?.toLowerCase())
 
   const Icon = getIcon(metadata?.type || notification?.item_type)
   const itemType = metadata?.type || notification?.item_type?.toLowerCase()

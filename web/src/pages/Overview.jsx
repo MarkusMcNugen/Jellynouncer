@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Line, Doughnut, Bar } from 'react-chartjs-2';
 import NotificationItem from '../components/NotificationItem';
@@ -35,8 +35,6 @@ ChartJS.register(
 );
 
 const Overview = () => {
-  logger.info('[Overview] Component initialization started');
-  
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [stats, setStats] = useState(null);
@@ -50,37 +48,18 @@ const Overview = () => {
   });
   const [selectedNotification, setSelectedNotification] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
-  
-  logger.debug('[Overview] State hooks initialized', {
-    initialStates: {
-      loading: true,
-      error: null,
-      stats: null,
-      health: null,
-      recentNotifications: [],
-      refreshing: false
-    }
-  });
+  // Set once the first load finishes; a forced refresh before then is an ordinary load
+  const loadedRef = useRef(false);
 
-  const fetchData = async (forceRefresh = false) => {
+  const fetchData = useCallback(async (forceRefresh = false) => {
     const fetchTimer = logger.startTimer('[Overview] fetchData execution');
-    
-    logger.debug('[Overview] fetchData called', { 
-      currentState: { 
-        loading, 
-        hasStats: !!stats, 
-        hasHealth: !!health, 
-        hasError: !!error,
-        statsKeys: stats ? Object.keys(stats) : null,
-        forceRefresh
-      }
-    });
-    
+    logger.debug('[Overview] fetchData called', { forceRefresh });
+
     try {
       setRefreshing(true);
       
       // If force refresh requested and not initial load, call refresh endpoint
-      if (forceRefresh && !loading) {
+      if (forceRefresh && loadedRef.current) {
         logger.debug('[Overview] Triggering force refresh of all stats including Jellyfin');
         try {
           await apiService.refreshOverview();
@@ -201,16 +180,12 @@ const Overview = () => {
       });
       setError('Failed to fetch dashboard data');
     } finally {
+      loadedRef.current = true;
       setLoading(false);
       setRefreshing(false);
-      logger.debug('[Overview] Fetch complete', {
-        loading: false,
-        refreshing: false,
-        hasError: !!error,
-        hasStats: !!stats
-      });
+      logger.debug('[Overview] Fetch complete');
     }
-  };
+  }, []);
 
   useEffect(() => {
     logger.debug('[Overview] useEffect triggered - initial mount');
@@ -230,7 +205,7 @@ const Overview = () => {
         clearInterval(interval);
       }
     };
-  }, [autoRefresh]); // Re-run when autoRefresh changes
+  }, [autoRefresh, fetchData]);
 
 
   const handleAutoRefreshToggle = () => {
@@ -240,38 +215,9 @@ const Overview = () => {
     logger.debug('[Overview] Auto-refresh toggled', { autoRefresh: newValue });
   };
 
-  const getContentIcon = (type) => {
-    switch (type?.toLowerCase()) {
-      case 'movie':
-        return 'film';
-      case 'series':
-        return 'tv-retro';  // Using tv-retro as tv may not be available in Font Awesome 7
-      case 'episode':
-        return 'video';  // Using video icon as clapperboard may not exist in FA 7.0
-      case 'music':
-      case 'audio':
-        return 'music';
-      default:
-        return 'folder';
-    }
-  };
-
   // Process historical stats for line chart
   const historicalData = stats?.historical_stats?.hourly || [];
-  
-  // Debug logging for chart data
-  useEffect(() => {
-    if (stats?.historical_stats) {
-      logger.debug('[Overview] Chart data preparation', {
-        historicalDataLength: historicalData.length,
-        hasStats: !!stats,
-        hasHistoricalStats: !!stats?.historical_stats,
-        hourlyData: historicalData.slice(0, 3),
-        totals: stats?.historical_stats?.totals
-      });
-    }
-  }, [stats, historicalData]);
-  
+
   const lineChartData = {
     labels: historicalData.map(h => {
       const date = new Date(h.hour);
@@ -1187,178 +1133,6 @@ const Overview = () => {
                         setModalOpen(true);
                       }}
                     />
-                  ))}
-                  {false && recentNotifications.slice(0, 10).map((notification, index) => (
-                    <div key={index} className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
-                      <div className="flex items-start justify-between">
-                        <div className="flex-1">
-                          {/* Header row with icon, title, and badges */}
-                          <div className="flex items-start gap-3 mb-2">
-                            <div className="flex-shrink-0 mt-1">
-                              <Icon icon={getContentIcon(notification.type)} className="text-purple-600 dark:text-purple-400" size="lg" />
-                            </div>
-                            <div className="flex-1">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
-                                  {notification.title || notification.name || 'Unknown Item'}
-                                </h4>
-                                <span className={`
-                                  inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium
-                                  ${notification.event === 'new' ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 
-                                    notification.event === 'upgraded' ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200' :
-                                    notification.event === 'deleted' ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' :
-                                    'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'}
-                                `}>
-                                  {notification.event || notification.last_event || 'unknown'}
-                                </span>
-                                <span className={`
-                                  inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium
-                                  ${notification.status === 'sent' || notification.status === 'success' ? 
-                                    'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 
-                                    notification.status === 'failed' ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' :
-                                    'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'}
-                                `}>
-                                  <Icon icon={notification.status === 'sent' || notification.status === 'success' ? 'circle-check' : 
-                                              notification.status === 'failed' ? 'circle-xmark' : 'clock'} 
-                                        className="mr-1" size="xs" />
-                                  {notification.status || 'pending'}
-                                </span>
-                              </div>
-                              
-                              {/* Details */}
-                              <div className="mt-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2 text-sm">
-                                <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                  <Icon icon="clock" className="mr-2" size="sm" />
-                                  <span>{new Date(notification.timestamp).toLocaleString()}</span>
-                                </div>
-                                
-                                {notification.type && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="tag" className="mr-2" size="sm" />
-                                    <span className="capitalize">{notification.type}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.library && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="folder" className="mr-2" size="sm" />
-                                    <span>{notification.library}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.year && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="calendar" className="mr-2" size="sm" />
-                                    <span>{notification.year}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.quality && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="display" className="mr-2" size="sm" />
-                                    <span>{notification.quality}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.size && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="hard-drive" className="mr-2" size="sm" />
-                                    <span>{notification.size}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.webhook_name && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="hashtag" className="mr-2" size="sm" />
-                                    <span>#{notification.webhook_name}</span>
-                                  </div>
-                                )}
-                                
-                                {notification.discord_message_id && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="message" className="mr-2" size="sm" />
-                                    <span>Message sent</span>
-                                  </div>
-                                )}
-                                
-                                {/* Discord Webhook Channel - Show which channel received it */}
-                                {notification.discord_webhook && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="message-dots" className="mr-2" size="sm" />
-                                    <span className="font-medium">
-                                      {notification.discord_webhook.includes('movies') ? '🎬 Movies' :
-                                       notification.discord_webhook.includes('tv') ? '📺 TV Shows' :
-                                       notification.discord_webhook.includes('music') ? '🎵 Music' :
-                                       '📢 Default'} Channel
-                                    </span>
-                                  </div>
-                                )}
-                                
-                                {/* Processing Time - Highlight if slow */}
-                                {notification.processing_time_ms && (
-                                  <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                    <Icon icon="bolt" className="mr-2" size="sm" />
-                                    <span className={notification.processing_time_ms > 1000 ? 'text-yellow-600 dark:text-yellow-400 font-medium' : ''}>
-                                      ⚡ {notification.processing_time_ms}ms
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                              
-                              {/* Error Message for Failed Notifications */}
-                              {notification.status === 'failed' && notification.error_message && (
-                                <div className="mt-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md">
-                                  <div className="flex items-start">
-                                    <Icon icon="circle-exclamation" className="text-red-500 mr-2 mt-0.5 flex-shrink-0" size="sm" />
-                                    <p className="text-sm text-red-700 dark:text-red-300">
-                                      <span className="font-medium">Error: </span>
-                                      {notification.error_message}
-                                    </p>
-                                  </div>
-                                </div>
-                              )}
-                              
-                              {/* Upgrade Changes - Show what was upgraded */}
-                              {notification.event === 'upgraded' && notification.metadata?.changes && (
-                                <div className="mt-3 p-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
-                                  <div className="flex items-start">
-                                    <Icon icon="arrow-trend-up" className="text-blue-500 mr-2 mt-0.5 flex-shrink-0" size="sm" />
-                                    <div className="text-sm text-blue-700 dark:text-blue-300">
-                                      <span className="font-medium">Quality Improvements:</span>
-                                      <ul className="mt-1 space-y-0.5">
-                                        {Object.entries(notification.metadata.changes).map(([key, value]) => (
-                                          <li key={key} className="flex items-center">
-                                            <span className="text-blue-600 dark:text-blue-400 mr-2">•</span>
-                                            <span className="capitalize">
-                                              {key.replace(/_/g, ' ')}: <span className="font-medium">{value}</span>
-                                            </span>
-                                          </li>
-                                        ))}
-                                      </ul>
-                                    </div>
-                                  </div>
-                                </div>
-                              )}
-                              
-                              {/* Overview if available */}
-                              {notification.overview && (
-                                <div className="mt-3 text-sm text-gray-600 dark:text-gray-400">
-                                  <p className="line-clamp-2">{notification.overview}</p>
-                                </div>
-                              )}
-                              
-                              {/* Error message if failed */}
-                              {notification.status === 'failed' && notification.error_message && (
-                                <div className="mt-3 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 rounded p-2">
-                                  <Icon icon="triangle-exclamation" className="mr-2" size="sm" />
-                                  {notification.error_message}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
                   ))}
                   
                   {recentNotifications.length > 10 && (

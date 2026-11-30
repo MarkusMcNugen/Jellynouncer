@@ -82,11 +82,11 @@ export const jinja2LanguageDefinition = {
       // HTML/XML
       [/<!DOCTYPE/, 'metatag.html', '@doctype'],
       [/<!--/, 'comment.html', '@comment'],
-      [/(<)((?:[\w\-]+:)?[\w\-]+)(\s*)(\/>)/, ['delimiter.html', 'tag.html', '', 'delimiter.html']],
+      [/(<)((?:[\w-]+:)?[\w-]+)(\s*)(\/>)/, ['delimiter.html', 'tag.html', '', 'delimiter.html']],
       [/(<)(script)/, ['delimiter.html', { token: 'tag.html', next: '@script' }]],
       [/(<)(style)/, ['delimiter.html', { token: 'tag.html', next: '@style' }]],
-      [/(<)((?:[\w\-]+:)?[\w\-]+)/, ['delimiter.html', { token: 'tag.html', next: '@otherTag' }]],
-      [/(<\/)((?:[\w\-]+:)?[\w\-]+)/, ['delimiter.html', { token: 'tag.html', next: '@otherTag' }]],
+      [/(<)((?:[\w-]+:)?[\w-]+)/, ['delimiter.html', { token: 'tag.html', next: '@otherTag' }]],
+      [/(<\/)((?:[\w-]+:)?[\w-]+)/, ['delimiter.html', { token: 'tag.html', next: '@otherTag' }]],
       [/</, 'delimiter.html'],
       [/[^<{]+/] // text
     ],
@@ -108,8 +108,8 @@ export const jinja2LanguageDefinition = {
       [/\|/, 'operator.jinja', '@filter'],
       [/[a-zA-Z_]\w*/, 'variable.jinja'],
       [/[=<>!]=?/, 'operator.jinja'],
-      [/[+\-*\/%]/, 'operator.jinja'],
-      [/[\[\]\(\),\.]/, 'punctuation.jinja']
+      [/[+\-*/%]/, 'operator.jinja'],
+      [/[[\](),.]/, 'punctuation.jinja']
     ],
     
     jinja_expression: [
@@ -123,8 +123,8 @@ export const jinja2LanguageDefinition = {
       [/\|/, 'operator.jinja', '@filter'],
       [/[a-zA-Z_]\w*/, 'variable.jinja'],
       [/[=<>!]=?/, 'operator.jinja'],
-      [/[+\-*\/%]/, 'operator.jinja'],
-      [/[\[\]\(\),\.]/, 'punctuation.jinja']
+      [/[+\-*/%]/, 'operator.jinja'],
+      [/[[\](),.]/, 'punctuation.jinja']
     ],
     
     filter: [
@@ -165,7 +165,7 @@ export const jinja2LanguageDefinition = {
       [/\/?>/, 'delimiter.html', '@pop'],
       [/"([^"]*)"/, 'attribute.value.html'],
       [/'([^']*)'/, 'attribute.value.html'],
-      [/[\w\-]+/, 'attribute.name.html'],
+      [/[\w-]+/, 'attribute.name.html'],
       [/=/, 'delimiter.html'],
       [/[ \t\r\n]+/] // whitespace
     ],
@@ -174,7 +174,7 @@ export const jinja2LanguageDefinition = {
       [/type/, 'attribute.name.html', '@scriptAfterType'],
       [/"([^"]*)"/, 'attribute.value.html'],
       [/'([^']*)'/, 'attribute.value.html'],
-      [/[\w\-]+/, 'attribute.name.html'],
+      [/[\w-]+/, 'attribute.name.html'],
       [/=/, 'delimiter.html'],
       [/>/, { token: 'delimiter.html', next: '@scriptEmbedded', nextEmbedded: 'text/javascript' }],
       [/[ \t\r\n]+/],
@@ -200,7 +200,7 @@ export const jinja2LanguageDefinition = {
       [/>/, { token: 'delimiter.html', next: '@scriptEmbedded.$S2', nextEmbedded: '$S2' }],
       [/"([^"]*)"/, 'attribute.value.html'],
       [/'([^']*)'/, 'attribute.value.html'],
-      [/[\w\-]+/, 'attribute.name.html'],
+      [/[\w-]+/, 'attribute.name.html'],
       [/=/, 'delimiter.html'],
       [/[ \t\r\n]+/],
       [/<\/script\s*>/, { token: '@rematch', next: '@pop' }]
@@ -215,7 +215,7 @@ export const jinja2LanguageDefinition = {
       [/type/, 'attribute.name.html', '@styleAfterType'],
       [/"([^"]*)"/, 'attribute.value.html'],
       [/'([^']*)'/, 'attribute.value.html'],
-      [/[\w\-]+/, 'attribute.name.html'],
+      [/[\w-]+/, 'attribute.name.html'],
       [/=/, 'delimiter.html'],
       [/>/, { token: 'delimiter.html', next: '@styleEmbedded', nextEmbedded: 'text/css' }],
       [/[ \t\r\n]+/],
@@ -241,7 +241,7 @@ export const jinja2LanguageDefinition = {
       [/>/, { token: 'delimiter.html', next: '@styleEmbedded.$S2', nextEmbedded: '$S2' }],
       [/"([^"]*)"/, 'attribute.value.html'],
       [/'([^']*)'/, 'attribute.value.html'],
-      [/[\w\-]+/, 'attribute.name.html'],
+      [/[\w-]+/, 'attribute.name.html'],
       [/=/, 'delimiter.html'],
       [/[ \t\r\n]+/],
       [/<\/style\s*>/, { token: '@rematch', next: '@pop' }]
@@ -325,7 +325,7 @@ export function registerJinja2Language(monaco) {
 }
 
 // Helper to create completions for Jinja2
-export function getJinja2Completions(monaco, position) {
+export function getJinja2Completions(monaco, _position) {
   const suggestions = [];
   
   // Add keywords

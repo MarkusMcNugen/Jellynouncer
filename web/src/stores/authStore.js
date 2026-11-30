@@ -35,7 +35,7 @@ const useAuthStore = create(
               await api.get('/api/overview')
               set({ isAuthenticated: true })
               return true
-            } catch (error) {
+            } catch {
               // Token is invalid, try to refresh
               const refreshSuccess = await get().refreshAccessToken()
               if (refreshSuccess) {

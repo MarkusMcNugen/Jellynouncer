@@ -1,47 +1,10 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, FolderOpenIcon, TvIcon, CalendarIcon, PlayIcon } from '@heroicons/react/24/outline'
-import { apiService } from '../../services/api'
-import logger from '../../services/logger'
+import useItemMetadata from '../../hooks/useItemMetadata'
 
 export default function SeasonModal({ isOpen, onClose, notification }) {
-  const [metadata, setMetadata] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    if (isOpen && notification?.item_id && notification.event_type !== 'deleted') {
-      fetchMetadata()
-    } else if (notification?.event_type === 'deleted') {
-      setMetadata({
-        name: notification.item_name,
-        type: 'season',
-        deleted: true
-      })
-    }
-  }, [isOpen, notification])
-
-  const fetchMetadata = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      logger.debug(`Fetching season metadata for item ${notification.item_id}`)
-      
-      const response = await apiService.get(`/jellyfin/item/${notification.item_id}`)
-      setMetadata(response.data)
-      logger.debug('Season metadata fetched successfully', response.data)
-    } catch (err) {
-      logger.error('Failed to fetch season metadata:', err)
-      setError(err.message)
-      setMetadata({
-        name: notification.item_name,
-        type: 'season',
-        error: true
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, 'season')
 
   const formatDate = (dateStr) => {
     if (!dateStr) return null
@@ -128,7 +91,7 @@ export default function SeasonModal({ isOpen, onClose, notification }) {
                         )}
                         <h2 className="text-3xl font-bold mb-2">{getSeasonTitle()}</h2>
                         {metadata?.name && metadata.name !== getSeasonTitle() && (
-                          <p className="text-lg opacity-90 italic mb-2">"{metadata.name}"</p>
+                          <p className="text-lg opacity-90 italic mb-2">&ldquo;{metadata.name}&rdquo;</p>
                         )}
                         <div className="flex flex-wrap gap-4 text-sm">
                           {metadata?.episode_count && (

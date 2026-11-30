@@ -190,7 +190,7 @@ export function filterLogs(logs, filters = {}) {
         if (endTime && logTime > new Date(endTime)) {
           return false;
         }
-      } catch (e) {
+      } catch {
         // If timestamp parsing fails, include the log
         console.warn('Failed to parse timestamp:', log.timestamp);
       }
@@ -311,12 +311,13 @@ export function exportLogs(logs, format = 'txt') {
         message: log.message
       })), null, 2);
     
-    case 'csv':
+    case 'csv': {
       const headers = 'Timestamp,Level,Component,Message';
-      const rows = logs.filter(l => l.type === 'log').map(log => 
+      const rows = logs.filter(l => l.type === 'log').map(log =>
         `"${log.timestamp}","${log.level}","${log.component}","${log.message.replace(/"/g, '""')}"`
       );
       return [headers, ...rows].join('\n');
+    }
     
     case 'txt':
     default:

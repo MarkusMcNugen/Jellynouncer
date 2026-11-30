@@ -1,47 +1,10 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, PlayCircleIcon, TvIcon, CalendarIcon, ClockIcon } from '@heroicons/react/24/outline'
-import { apiService } from '../../services/api'
-import logger from '../../services/logger'
+import useItemMetadata from '../../hooks/useItemMetadata'
 
 export default function EpisodeModal({ isOpen, onClose, notification }) {
-  const [metadata, setMetadata] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    if (isOpen && notification?.item_id && notification.event_type !== 'deleted') {
-      fetchMetadata()
-    } else if (notification?.event_type === 'deleted') {
-      setMetadata({
-        name: notification.item_name,
-        type: 'episode',
-        deleted: true
-      })
-    }
-  }, [isOpen, notification])
-
-  const fetchMetadata = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      logger.debug(`Fetching episode metadata for item ${notification.item_id}`)
-      
-      const response = await apiService.get(`/jellyfin/item/${notification.item_id}`)
-      setMetadata(response.data)
-      logger.debug('Episode metadata fetched successfully', response.data)
-    } catch (err) {
-      logger.error('Failed to fetch episode metadata:', err)
-      setError(err.message)
-      setMetadata({
-        name: notification.item_name,
-        type: 'episode',
-        error: true
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, 'episode')
 
   const formatRuntime = (ticks) => {
     if (!ticks) return null

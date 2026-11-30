@@ -1,49 +1,10 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
-import { XMarkIcon, FilmIcon, StarIcon, ClockIcon, CalendarIcon, TagIcon } from '@heroicons/react/24/outline'
-import api from '../../services/api'
-import logger from '../../services/logger'
+import { XMarkIcon, FilmIcon, StarIcon, ClockIcon, CalendarIcon } from '@heroicons/react/24/outline'
+import useItemMetadata from '../../hooks/useItemMetadata'
 
 export default function MovieModal({ isOpen, onClose, notification }) {
-  const [metadata, setMetadata] = useState(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    if (isOpen && notification?.item_id && notification.event_type !== 'deleted') {
-      fetchMetadata()
-    } else if (notification?.event_type === 'deleted') {
-      // For deleted items, use only the notification data
-      setMetadata({
-        name: notification.item_name,
-        type: 'movie',
-        deleted: true
-      })
-    }
-  }, [isOpen, notification])
-
-  const fetchMetadata = async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      logger.debug(`Fetching movie metadata for item ${notification.item_id}`)
-      
-      const response = await api.get(`/api/jellyfin/item/${notification.item_id}`)
-      setMetadata(response.data)
-      logger.debug('Movie metadata fetched successfully', response.data)
-    } catch (err) {
-      logger.error('Failed to fetch movie metadata:', err)
-      setError(err.message)
-      // Fall back to notification data
-      setMetadata({
-        name: notification.item_name,
-        type: 'movie',
-        error: true
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, 'movie')
 
   const formatRuntime = (ticks) => {
     if (!ticks) return null
@@ -51,15 +12,6 @@ export default function MovieModal({ isOpen, onClose, notification }) {
     const hours = Math.floor(minutes / 60)
     const mins = minutes % 60
     return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
-  }
-
-  const formatDate = (dateStr) => {
-    if (!dateStr) return null
-    return new Date(dateStr).toLocaleDateString('en-US', { 
-      year: 'numeric', 
-      month: 'long', 
-      day: 'numeric' 
-    })
   }
 
   return (
@@ -125,7 +77,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                       <div className="flex-1 text-white">
                         <h2 className="text-3xl font-bold mb-2">{metadata?.name || notification?.item_name}</h2>
                         {metadata?.tagline && (
-                          <p className="text-sm italic opacity-90 mb-2">"{metadata.tagline}"</p>
+                          <p className="text-sm italic opacity-90 mb-2">&ldquo;{metadata.tagline}&rdquo;</p>
                         )}
                         <div className="flex flex-wrap gap-4 text-sm">
                           {metadata?.year && (

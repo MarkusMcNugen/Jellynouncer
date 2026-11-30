@@ -1,7 +1,6 @@
 """Every web API route checks authentication except the ones that must work without a signed-in user: signing in,
 refreshing a token, signing out, first-run setup, the auth status, the health check and browser error reports. Every
-webhook service route needs a webhook API key except the webhook, which checks its own, the health check and the
-retired debug route."""
+webhook service route needs a webhook API key except the webhook, which checks its own, and the health check."""
 from fastapi.routing import APIRoute
 
 from jellynouncer import web_api, webhook_api
@@ -18,7 +17,6 @@ PUBLIC = {
 CHECKS = {web_api.check_auth_required, web_api.check_webhook_key_auth, web_api.get_current_user}
 WEBHOOK_SERVICE_OPEN = {
     ("POST", "/webhook"),
-    ("POST", "/webhook/debug"),
     ("GET", "/health"),
     ("OPTIONS", "/health"),
 }

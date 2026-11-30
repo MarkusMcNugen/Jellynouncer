@@ -80,7 +80,7 @@ import sys
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Optional
 
 # Third-party imports for async web framework and HTTP operations
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -248,19 +248,6 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
-
-# CORS configuration - only enable if explicitly configured
-# This should be controlled by user configuration for security
-# For now, commenting out until proper configuration is implemented
-# TODO: Make this configurable via web interface settings
-# app.add_middleware(
-#     CORSMiddleware,
-#     allow_origins=["*"],  # Should be configurable
-#     allow_credentials=True,
-#     allow_methods=["*"],
-#     allow_headers=["*"],
-# )
-
 
 # The web interface's database, which holds the webhook authentication setting and the webhook API keys
 webhook_auth_db = WebDatabaseManager()
@@ -488,28 +475,6 @@ async def receive_webhook(request: Request):
         )
 
 
-# Debug webhook endpoint has been removed - its functionality is now in the main /webhook endpoint
-# To enable debug logging, set LOG_LEVEL=DEBUG in your environment or config
-
-@app.post("/webhook/debug", deprecated=True, include_in_schema=False)
-async def webhook_debug_endpoint_deprecated(request: Request) -> Dict[str, Any]:
-    """
-    DEPRECATED: This endpoint has been removed. Debug functionality is now in /webhook.
-    
-    Set LOG_LEVEL=DEBUG to enable comprehensive request/response logging.
-    """
-    _ = request  # Required by FastAPI signature but not used
-    return {
-        "status": "deprecated",
-        "message": "The /webhook/debug endpoint has been deprecated",
-        "recommendation": "Use the main /webhook endpoint with LOG_LEVEL=DEBUG for debugging",
-        "migration_guide": {
-            "old_endpoint": "/webhook/debug",
-            "new_endpoint": "/webhook",
-            "enable_debug": "Set LOG_LEVEL=DEBUG in environment variables or config.json"
-        },
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
 @app.options("/health")
 async def health_check_options():
     """Handle CORS preflight requests for health endpoint"""

@@ -160,6 +160,29 @@ async def test_health_reports_the_webhook_service(monkeypatch):
     assert (await web_api.health_check())["webhook_service"] == "unknown"
 
 
+@pytest.mark.parametrize("body, reported", [
+    ({"status": "unhealthy", "components": {"jellyfin": {"status": "unhealthy", "connected": False}}}, "unhealthy"),
+    ({"detail": "Service not ready - still initializing"}, "starting"),
+])
+async def test_health_tells_a_failing_webhook_service_from_an_unreachable_one(monkeypatch, body, reported):
+    async def health(_request):
+        return web.json_response(body, status=503)
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    await web.SockSite(runner, listener).start()
+    monkeypatch.setattr(web_api.web_service, "config", SimpleNamespace(server=SimpleNamespace(port=port)))
+    try:
+        assert (await web_api.health_check())["webhook_service"] == reported
+    finally:
+        await runner.cleanup()
+
+
 async def test_no_account_is_created_without_signing_in_while_sign_in_is_off(web_db, monkeypatch):
     monkeypatch.setattr(web_api.web_service, "web_db", web_db)
     assert (await web_db.get_security_settings())["auth_enabled"] is False

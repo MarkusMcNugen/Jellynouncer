@@ -40,6 +40,8 @@ const ConnectionStatus = () => {
       case 'offline':
         return 'text-red-500';
       case 'checking':
+      case 'starting':
+      case 'unhealthy':
         return 'text-yellow-500';
       default:
         return 'text-gray-500';
@@ -49,8 +51,9 @@ const ConnectionStatus = () => {
   const getStatusIcon = (status) => {
     switch (status) {
       case 'online':
-        return ['fas', 'circle'];
       case 'offline':
+      case 'starting':
+      case 'unhealthy':
         return ['fas', 'circle'];
       case 'checking':
         return ['fas', 'spinner'];

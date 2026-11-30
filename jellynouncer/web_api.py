@@ -2358,17 +2358,24 @@ async def receive_client_logs(log_batch: ClientLogBatch):
 
 
 async def webhook_service_status() -> str:
-    """"online" when the webhook service on this host answers its health check with 200, "offline" when it
-    cannot be reached or answers otherwise, and "unknown" until the configuration naming its port has loaded."""
+    """The webhook service on this host as its health check reports it: "online" when it answers 200, "unhealthy"
+    when it answers with a health report of a failing part such as an unreachable Jellyfin, "starting" while it
+    initializes, "offline" when it cannot be reached or does not answer in JSON, and "unknown" until the
+    configuration naming its port has loaded."""
     config = getattr(web_service, "config", None)
     if config is None:
         return "unknown"
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
             async with session.get(f"http://127.0.0.1:{config.server.port}/health") as response:
-                return "online" if response.status == 200 else "offline"
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+                if response.status == 200:
+                    return "online"
+                report = await response.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
         return "offline"
+    if response.status == 503 and not (isinstance(report, dict) and "status" in report):
+        return "starting"
+    return "unhealthy"
 
 
 @app.get("/api/health")

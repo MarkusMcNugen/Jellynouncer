@@ -22,10 +22,12 @@ License: MIT
 import os
 import json
 import logging
+import sqlite3
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dataclasses import asdict
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, AsyncIterator, Optional, List
 
 import aiosqlite
 
@@ -35,6 +37,29 @@ from .utils import get_logger
 
 # DatabaseItem fields stored in media_items as JSON text.
 JSON_LIST_FIELDS = ("subtitle_languages", "subtitle_formats")
+
+# Settings SQLite keeps per connection, applied to every connection: a writer waits up to 30 s for another's lock
+# instead of failing at once, and WAL commits sync at checkpoints only
+CONNECTION_PRAGMAS = ("PRAGMA busy_timeout=30000", "PRAGMA synchronous=NORMAL", "PRAGMA temp_store=memory",
+                      "PRAGMA mmap_size=268435456")
+
+
+def media_row(item: DatabaseItem, stored_timestamp: Optional[str], update_timestamp: bool) -> Dict[str, Any]:
+    """The media_items row for an item: its fields with the JSON list fields serialized, and timestamp_created set
+    to now when update_timestamp is True, else kept from the stored row when there is one."""
+    row = asdict(item)
+    for field_name in JSON_LIST_FIELDS:
+        if row.get(field_name) is not None:
+            row[field_name] = json.dumps(row[field_name])
+    if update_timestamp:
+        row["timestamp_created"] = datetime.now(timezone.utc).isoformat()
+    elif stored_timestamp:
+        row["timestamp_created"] = stored_timestamp
+    return row
+
+
+def upsert_sql(row: Dict[str, Any]) -> str:
+    return f"INSERT OR REPLACE INTO media_items ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})"
 
 
 def _decode_json_list(value: Optional[str]) -> Optional[List[str]]:
@@ -97,7 +122,6 @@ class DatabaseManager:
         logger (logging.Logger): Logger instance for database operations
         db_path (str): Full path to SQLite database file
         wal_mode (bool): Whether WAL mode is enabled
-        _connection_count (int): Track active connections for monitoring
 
     Example:
         ```python
@@ -153,13 +177,20 @@ class DatabaseManager:
         self.logger = get_logger("jellynouncer.database")
         self.db_path = config.path
         self.wal_mode = config.wal_mode
-        self._connection_count = 0
 
         # Ensure the parent directory exists for the database file
         database_dir = os.path.dirname(self.db_path)
         if database_dir:  # Only create if there's actually a directory path
             os.makedirs(database_dir, exist_ok=True)
             self.logger.debug(f"Ensured database directory exists: {database_dir}")
+
+    @asynccontextmanager
+    async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
+        """A connection to the database with CONNECTION_PRAGMAS applied, closed when the block ends."""
+        async with aiosqlite.connect(self.db_path) as db:
+            for pragma in CONNECTION_PRAGMAS:
+                await db.execute(pragma)
+            yield db
 
     async def initialize(self) -> None:
         """
@@ -213,9 +244,7 @@ class DatabaseManager:
         try:
             self.logger.info("Initializing database manager with complete webhook field schema...")
 
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
+            async with self._connect() as db:
                 # Enable WAL mode for better concurrent access
                 if self.wal_mode:
                     await db.execute("PRAGMA journal_mode=WAL")
@@ -406,8 +435,6 @@ class DatabaseManager:
                                  """, (0.0, time.time()))
 
                 await db.commit()
-                self._connection_count -= 1
-
             self.logger.info("Database initialization completed successfully with slim DatabaseItem schema")
             self.logger.debug("Schema includes only essential fields for change detection - ~70% size reduction")
 
@@ -457,54 +484,16 @@ class DatabaseManager:
             list fields like genres, studios, tags, and artists.
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
-                # Convert DatabaseItem to dictionary for database insertion
-                item_dict = asdict(item)
-                
-                # Remove private fields that shouldn't be saved to database
-                # _content_hash is internal storage, we need to use the content_hash property
-                if '_content_hash' in item_dict:
-                    del item_dict['_content_hash']
-                    # Add the actual content hash from the property
-                    item_dict['content_hash'] = item.content_hash
-
-                for field in JSON_LIST_FIELDS:
-                    if item_dict.get(field) is not None:
-                        item_dict[field] = json.dumps(item_dict[field])
-
-                # Handle timestamp based on update_timestamp parameter
-                if update_timestamp:
-                    # For webhooks: always update timestamp to reflect the change
-                    item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                else:
-                    # For syncs: preserve existing timestamp if item exists
-                    cursor = await db.execute(
-                        "SELECT timestamp_created FROM media_items WHERE item_id = ?",
-                        (item.item_id,)
-                    )
-                    existing = await cursor.fetchone()
-                    
-                    if existing:
-                        # Preserve the original timestamp for existing items
-                        item_dict['timestamp_created'] = existing['timestamp_created']
-                    elif not item_dict.get('timestamp_created'):
-                        # Only set new timestamp for truly new items
-                        item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                
-                # Insert or replace the item (UPSERT operation)
-                placeholders = ', '.join(['?' for _ in item_dict])
-                columns = ', '.join(item_dict.keys())
-
-                await db.execute(
-                    f"INSERT OR REPLACE INTO media_items ({columns}) VALUES ({placeholders})",
-                    list(item_dict.values())
-                )
-
+            async with self._connect() as db:
+                stored_timestamp = None
+                if not update_timestamp:
+                    cursor = await db.execute("SELECT timestamp_created FROM media_items WHERE item_id = ?",
+                                              (item.item_id,))
+                    stored = await cursor.fetchone()
+                    stored_timestamp = stored[0] if stored else None
+                row = media_row(item, stored_timestamp, update_timestamp)
+                await db.execute(upsert_sql(row), list(row.values()))
                 await db.commit()
-                self._connection_count -= 1
-
                 self.logger.debug(f"Successfully saved item: {item.name} ({item.item_id})")
                 return True
 
@@ -540,8 +529,7 @@ class DatabaseManager:
             Python lists for genres, studios, tags, and artists.
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
+            async with self._connect() as db:
                 db.row_factory = aiosqlite.Row  # Enable column access by name
 
                 cursor = await db.execute(
@@ -549,8 +537,6 @@ class DatabaseManager:
                     (item_id,)
                 )
                 row = await cursor.fetchone()
-                self._connection_count -= 1
-
                 if row:
                     # Convert row to dictionary
                     item_dict = dict(row)
@@ -574,17 +560,8 @@ class DatabaseManager:
 
     async def save_items_batch(self, items: List[DatabaseItem], update_timestamp: bool = False) -> Dict[str, int]:
         """
-        Save multiple media items in a single transaction for better performance.
-
-        This method provides efficient batch processing for large numbers of
-        items, such as during library synchronization. It uses a single
-        database transaction to improve performance and ensure consistency.
-
-        **Understanding Database Transactions:**
-        A transaction is a group of database operations that are treated as
-        a single unit. Either all operations succeed, or none of them do.
-        This ensures data consistency and improves performance by reducing
-        the number of individual database commits.
+        Saves many media items, writing only the rows that differ from the stored ones. The stored rows are read
+        and the new rows prepared before the write lock is taken, so another writer waits only for the writes.
 
         Args:
             items (List[DatabaseItem]): List of database items to save
@@ -592,11 +569,11 @@ class DatabaseManager:
 
         Returns:
             Dict[str, int]: Statistics about the batch operation
-            - 'successful': Number of items saved successfully
-            - 'failed': Number of items that failed to save
+            - 'successful': Items saved or already stored as they are
+            - 'failed': Items that could not be prepared or written
             - 'total': Total number of items processed
-            - 'new': Number of new items inserted
-            - 'updated': Number of existing items updated
+            - 'new': Items written that were not stored before
+            - 'updated': Stored items written because they changed
 
         Example:
             ```python
@@ -615,168 +592,66 @@ class DatabaseManager:
         if not items:
             return {'successful': 0, 'failed': 0, 'total': 0, 'new': 0, 'updated': 0}
 
-        successful = 0
-        failed = 0
-        new_items = 0
-        updated_items = 0
-
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
-                # Begin transaction for all items with immediate lock
-                await db.execute("BEGIN IMMEDIATE")
-                
-                # First, check which items already exist and get their timestamps
-                # This is done efficiently in one query for the entire batch
+            async with self._connect() as db:
+                db.row_factory = aiosqlite.Row
+                stored: Dict[str, Dict[str, Any]] = {}
                 item_ids = [item.item_id for item in items]
-                placeholders = ','.join('?' * len(item_ids))
-                cursor = await db.execute(
-                    f"SELECT item_id, timestamp_created FROM media_items WHERE item_id IN ({placeholders})",
-                    item_ids
-                )
-                existing_items = {row[0]: row[1] for row in await cursor.fetchall()}
-                existing_ids = set(existing_items.keys())
+                for start in range(0, len(item_ids), 500):
+                    chunk = item_ids[start:start + 500]
+                    cursor = await db.execute(
+                        f"SELECT * FROM media_items WHERE item_id IN ({','.join('?' * len(chunk))})", chunk)
+                    stored.update({row["item_id"]: dict(row) for row in await cursor.fetchall()})
 
-                # Process items in chunks matching API batch size for consistency
-                # Uses same adaptive sizing as API calls for optimal performance
-                chunk_size = 500  # Maximum batch size, matches API's max batch size
-                
-                for chunk_start in range(0, len(items), chunk_size):
-                    chunk = items[chunk_start:chunk_start + chunk_size]
-                    
+                # Rows are prepared before the write lock is taken; a row equal to the stored one is not written
+                changed, failed = [], 0
+                for item in items:
+                    current = stored.get(item.item_id)
                     try:
-                        # Prepare all items in chunk
-                        columns = None
-                        items_to_insert = []
-                        
-                        for item in chunk:
-                            try:
-                                # Track if this is a new or updated item
-                                if item.item_id not in existing_ids:
-                                    new_items += 1
-                                else:
-                                    updated_items += 1
-                                
-                                # Convert to dictionary and serialize JSON fields efficiently
-                                item_dict = asdict(item)
-                                
-                                # Remove private fields that shouldn't be saved to database
-                                # _content_hash is internal storage, we need to use the content_hash property
-                                if '_content_hash' in item_dict:
-                                    del item_dict['_content_hash']
-                                    # Add the actual content hash from the property
-                                    item_dict['content_hash'] = item.content_hash
-                                
-                                # Handle timestamp based on update_timestamp parameter
-                                if update_timestamp:
-                                    # Update timestamp to current time
-                                    item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                                else:
-                                    # Preserve timestamp for existing items (sync mode)
-                                    if item.item_id in existing_items:
-                                        item_dict['timestamp_created'] = existing_items[item.item_id]
-                                    elif not item_dict.get('timestamp_created'):
-                                        # Only set new timestamp for truly new items
-                                        item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                                
-                                for field in JSON_LIST_FIELDS:
-                                    if item_dict.get(field) is not None:
-                                        item_dict[field] = json.dumps(item_dict[field])
-                                
-                                if columns is None:
-                                    columns = list(item_dict.keys())
-                                
-                                items_to_insert.append(list(item_dict.values()))
-                                
-                            except Exception as e:
-                                self.logger.warning(f"Failed to prepare item {item.item_id}: {e}")
-                                failed += 1
-                        
-                        if items_to_insert and columns:
-                            # Build optimized batch INSERT with multiple VALUES
-                            placeholders_per_item = f"({','.join('?' * len(columns))})"
-                            all_placeholders = ','.join([placeholders_per_item] * len(items_to_insert))
-                            columns_str = ','.join(columns)
-                            
-                            # Flatten values list
-                            all_values = [val for item_values in items_to_insert for val in item_values]
-                            
-                            sql = f"INSERT OR REPLACE INTO media_items ({columns_str}) VALUES {all_placeholders}"
-                            
-                            await db.execute(sql, all_values)
-                            successful += len(items_to_insert)
-                            
-                    except Exception as e:
-                        # Fall back to individual inserts for this chunk if batch fails
-                        self.logger.warning(f"Batch insert failed, using fallback: {e}")
-                        
-                        for item in chunk:
-                            try:
-                                # Track if this is a new or updated item (fallback path)
-                                if item.item_id not in existing_ids:
-                                    new_items += 1
-                                else:
-                                    updated_items += 1
-                                
-                                item_dict = asdict(item)
-                                
-                                # Remove private fields
-                                if '_content_hash' in item_dict:
-                                    del item_dict['_content_hash']
-                                    item_dict['content_hash'] = item.content_hash
-                                
-                                # Handle timestamp based on update_timestamp parameter
-                                if update_timestamp:
-                                    # Update timestamp to current time
-                                    item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                                else:
-                                    # Preserve timestamp for existing items (sync mode)
-                                    if item.item_id in existing_items:
-                                        item_dict['timestamp_created'] = existing_items[item.item_id]
-                                    elif not item_dict.get('timestamp_created'):
-                                        # Only set new timestamp for truly new items
-                                        item_dict['timestamp_created'] = datetime.now(timezone.utc).isoformat()
-                                
-                                for field in JSON_LIST_FIELDS:
-                                    if item_dict.get(field) is not None:
-                                        item_dict[field] = json.dumps(item_dict[field])
-                                
-                                placeholders = ','.join('?' * len(item_dict))
-                                columns = ','.join(item_dict.keys())
-                                
-                                await db.execute(
-                                    f"INSERT OR REPLACE INTO media_items ({columns}) VALUES ({placeholders})",
-                                    list(item_dict.values())
-                                )
-                                successful += 1
-                                
-                            except Exception as e:
-                                self.logger.warning(f"Failed to save item {item.item_id}: {e}")
-                                failed += 1
+                        row = media_row(item, current["timestamp_created"] if current else None, update_timestamp)
+                    except (TypeError, ValueError) as error:
+                        self.logger.warning(f"Failed to prepare item {item.item_id}: {error}")
+                        failed += 1
+                        continue
+                    if current is None or any(current.get(column) != value for column, value in row.items()):
+                        changed.append(row)
 
-                # Commit the entire transaction
+                written = await self._write_rows(db, changed)
+                failed += len(changed) - len(written)
+        except sqlite3.Error as error:
+            self.logger.error(f"Batch save failed: {error}")
+            return {'successful': 0, 'failed': len(items), 'total': len(items), 'new': 0, 'updated': 0}
+
+        new_items = sum(1 for row in written if row["item_id"] not in stored)
+        self.logger.debug(f"Batch save: {len(written)} written ({new_items} new), "
+                          f"{len(items) - failed - len(written)} unchanged, {failed} failed")
+        return {'successful': len(items) - failed, 'failed': failed, 'total': len(items),
+                'new': new_items, 'updated': len(written) - new_items}
+
+    async def _write_rows(self, db: aiosqlite.Connection, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Writes media_items rows in one write transaction, or one at a time when that fails, and returns the rows
+        written."""
+        if not rows:
+            return []
+        sql = upsert_sql(rows[0])
+        try:
+            await db.execute("BEGIN IMMEDIATE")
+            await db.executemany(sql, [list(row.values()) for row in rows])
+            await db.commit()
+            return rows
+        except sqlite3.Error as error:
+            await db.rollback()
+            self.logger.warning(f"Batch write failed, writing the rows one at a time: {error}")
+        written = []
+        for row in rows:
+            try:
+                await db.execute(sql, list(row.values()))
                 await db.commit()
-                self._connection_count -= 1
-
-            self.logger.debug(f"Batch save completed: {successful} successful ({new_items} new, {updated_items} updated), {failed} failed")
-            return {
-                'successful': successful,
-                'failed': failed,
-                'total': len(items),
-                'new': new_items,
-                'updated': updated_items
-            }
-
-        except Exception as e:
-            self.logger.error(f"Batch save transaction failed: {e}")
-            return {
-                'successful': 0,
-                'failed': len(items),
-                'total': len(items),
-                'new': 0,
-                'updated': 0
-            }
+                written.append(row)
+            except sqlite3.Error as error:
+                await db.rollback()
+                self.logger.warning(f"Failed to save item {row['item_id']}: {error}")
+        return written
 
     async def get_items_by_type(self, item_type: str, limit: Optional[int] = None) -> List[DatabaseItem]:
         """
@@ -808,8 +683,7 @@ class DatabaseManager:
             for consistent behavior across different query types.
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
+            async with self._connect() as db:
                 db.row_factory = aiosqlite.Row
 
                 # Build query with optional limit
@@ -835,8 +709,6 @@ class DatabaseManager:
                         del item_dict['content_hash']
                     
                     items.append(DatabaseItem.from_dict(item_dict))
-
-                self._connection_count -= 1
                 return items
 
         except Exception as e:
@@ -865,9 +737,7 @@ class DatabaseManager:
             ```
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
+            async with self._connect() as db:
                 cursor = await db.execute(
                     "DELETE FROM media_items WHERE item_id = ?",
                     (item_id,)
@@ -875,8 +745,6 @@ class DatabaseManager:
                 await db.commit()
 
                 deleted_count = cursor.rowcount
-                self._connection_count -= 1
-
                 if deleted_count > 0:
                     self.logger.debug(f"Deleted item: {item_id}")
                     return True
@@ -907,8 +775,7 @@ class DatabaseManager:
             ```
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
+            async with self._connect() as db:
                 db.row_factory = aiosqlite.Row
 
                 stats = {}
@@ -964,8 +831,6 @@ class DatabaseManager:
                     stats['last_sync_time'] = None
                     stats['sync_type'] = None
                     stats['sync_timestamp'] = None
-
-                self._connection_count -= 1
                 return stats
 
         except Exception as e:
@@ -993,8 +858,7 @@ class DatabaseManager:
             ```
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
+            async with self._connect() as db:
                 db.row_factory = aiosqlite.Row
 
                 # Get recent items ordered by timestamp
@@ -1012,8 +876,6 @@ class DatabaseManager:
                 
                 rows = await cursor.fetchall()
                 recent_items = [dict(row) for row in rows]
-                
-                self._connection_count -= 1
                 return recent_items
 
         except Exception as e:
@@ -1034,9 +896,7 @@ class DatabaseManager:
             ```
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
+            async with self._connect() as db:
                 current_time = datetime.now(timezone.utc).isoformat()
 
                 await db.execute("""
@@ -1045,8 +905,6 @@ class DatabaseManager:
                 """, (current_time, current_time))
 
                 await db.commit()
-                self._connection_count -= 1
-
                 self.logger.debug("Updated last sync time")
 
         except Exception as e:
@@ -1087,16 +945,12 @@ class DatabaseManager:
         try:
             self.logger.info("Starting database VACUUM operation...")
 
-            async with aiosqlite.connect(self.db_path) as db:
-                self._connection_count += 1
-
+            async with self._connect() as db:
                 # VACUUM rebuilds the database file
                 await db.execute("VACUUM")
 
                 # Update table statistics for query optimization
                 await db.execute("ANALYZE")
-
-                self._connection_count -= 1
                 self.logger.info("Database VACUUM completed successfully")
                 return True
 
@@ -1112,7 +966,7 @@ class DatabaseManager:
             Optional[float]: Unix timestamp of last vacuum, or None if not found
         """
         try:
-            async with aiosqlite.connect(self.db_path) as db:
+            async with self._connect() as db:
                 cursor = await db.execute("""
                                           SELECT vacuum_timestamp
                                           FROM service_state
@@ -1136,7 +990,7 @@ class DatabaseManager:
         """
         try:
             current_time = time.time()
-            async with aiosqlite.connect(self.db_path) as db:
+            async with self._connect() as db:
                 await db.execute("""
                     INSERT OR REPLACE INTO service_state (id, vacuum_timestamp, updated_at)
                     VALUES (1, ?, CURRENT_TIMESTAMP)
@@ -1157,7 +1011,7 @@ class DatabaseManager:
         Args:
             stats: Dictionary containing server statistics
         """
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             await db.execute("""
                 INSERT INTO jellyfin_stats (
                     server_name, server_version, server_id, server_status,
@@ -1201,10 +1055,10 @@ class DatabaseManager:
         Returns:
             Dictionary with server stats or None if not available
         """
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute("""
-                SELECT * FROM jellyfin_stats 
+                SELECT * FROM jellyfin_stats
                 ORDER BY timestamp DESC 
                 LIMIT 1
             """)
@@ -1235,9 +1089,7 @@ class DatabaseManager:
             await db_manager.close()
             ```
         """
-        self.logger.info(f"Database manager shutdown. Final connection count: {self._connection_count}")
-        if self._connection_count > 0:
-            self.logger.warning(f"Shutdown with {self._connection_count} active connections")
+        self.logger.info("Database manager shutdown")
 
         # WAL mode connections will be automatically closed by SQLite
         # No explicit cleanup needed for aiosqlite connections

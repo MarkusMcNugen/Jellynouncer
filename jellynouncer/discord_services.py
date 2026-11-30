@@ -32,16 +32,32 @@ import re
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List, Tuple
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 
 import aiohttp
 from jinja2 import TemplateNotFound, TemplateSyntaxError
 from jinja2.sandbox import SandboxedEnvironment
 
-from .config_models import DiscordConfig
+from .config_models import DiscordConfig, TemplatesConfig
 from .media_models import MediaItem
+from .notification_groups import GROUPABLE_ACTIONS, batch_key, category_of, group_variables, normalize_mode, template_setting
 from .template_files import JELLYFIN_ICON_URL, create_template_environment
 from .utils import get_logger
+
+
+@dataclass
+class PendingNotification:
+    """A new or upgraded item waiting in its webhook's batch until the grouping delay ends."""
+    action: str
+    item: MediaItem
+    changes: List[Dict[str, Any]] = field(default_factory=list)
+    metadata: Optional[Dict[str, Any]] = None
+    thumbnail_url: Optional[str] = None
+
+
+def shipped_template_name(setting: str) -> str:
+    """The file name TemplatesConfig gives a template setting by default."""
+    return TemplatesConfig.model_fields[setting].default
 
 
 class ThumbnailManager:
@@ -468,7 +484,12 @@ class DiscordNotifier:
 
         # Template directory will be set during initialize() when templates_config is available
         self.template_dir = None
+        self.templates_config: Optional[TemplatesConfig] = None
         self.webhooks = {}  # Make sure this is initialized
+
+        # Grouped notifications waiting for their webhook's delay: batch key -> {"entries": [...], "timer": task}
+        self._batches: Dict[Tuple, Dict[str, Any]] = {}
+        self._batch_timers: set = set()
         
         # Notification queue for handling rate limits and retries
         self.notification_queue: Optional[asyncio.Queue] = None
@@ -506,6 +527,7 @@ class DiscordNotifier:
 
         # Set template directory from templates_config
         self.template_dir = templates_config.directory
+        self.templates_config = templates_config
 
         # Create thumbnail manager that will share the same session
         self.thumbnail_manager = ThumbnailManager(
@@ -544,6 +566,9 @@ class DiscordNotifier:
         This method should be called during application shutdown to properly
         close the HTTP session and prevent resource leaks.
         """
+        # Send grouped notifications still waiting for their delay
+        await self.flush_all_batches()
+
         # Stop queue processor task
         if self.queue_processor_task and not self.queue_processor_task.done():
             self.queue_processor_task.cancel()
@@ -689,51 +714,40 @@ class DiscordNotifier:
             ```
         """
 
-        def _get_webhook_url_if_enabled(webhook_name: str) -> Optional[str]:
-            """
-            Helper function to safely get webhook URL if webhook exists, is enabled, and has URL.
+        webhook_key, webhook_url = self._route(media_type)
+        if webhook_url is None:
+            self.logger.warning(f"No webhook configured for media type: {media_type}")
+        return webhook_url
 
-            Args:
-                webhook_name (str): Key name in the webhooks dictionary
+    def _route(self, media_type: str) -> Tuple[Optional[str], Optional[str]]:
+        """Returns (webhook key, URL) for a media type: its own enabled webhook (movies, tv or music), else
+        the default webhook, else (None, None)."""
+        category = category_of(media_type)
+        for webhook_key in ([category] if category != "other" else []) + ["default"]:
+            webhook_config = self.config.webhooks.get(webhook_key)
+            if webhook_config and webhook_config.enabled and webhook_config.url:
+                return webhook_key, webhook_config.url
+        return None, None
 
-            Returns:
-                Optional[str]: Webhook URL if available and enabled, None otherwise
-            """
-            webhook_config = self.config.webhooks.get(webhook_name)
-            if (webhook_config and
-                    webhook_config.enabled and
-                    webhook_config.url):
-                return webhook_config.url
-            return None
+    def _grouping(self, webhook_key: Optional[str]) -> Tuple[str, float, int]:
+        """The grouping of the webhook a notification goes to, as (mode, delay in seconds, items per message)."""
+        webhook_config = self.config.webhooks.get(webhook_key) if webhook_key else None
+        grouping = getattr(webhook_config, "grouping", None) or {}
+        mode = normalize_mode(grouping.get("mode"))
+        try:
+            delay_seconds = max(float(grouping.get("delay_minutes", 5)), 0.0) * 60
+            max_items = max(int(grouping.get("max_items", 25)), 1)
+        except (TypeError, ValueError):
+            self.logger.warning(f"Invalid grouping settings for webhook {webhook_key}: {grouping}; "
+                                f"using a 5 minute delay and 25 items per message")
+            delay_seconds, max_items = 300.0, 25
+        return mode, delay_seconds, max_items
 
-        # Map media types to webhook configuration keys
-        webhook_type_mapping = {
-            "Movie": "movies",
-            "Series": "tv",
-            "Season": "tv",
-            "Episode": "tv",
-            "Audio": "music",
-            "MusicAlbum": "music",
-            "MusicArtist": "music"
-        }
-
-        # Try to get specific webhook for this media type
-        webhook_key = webhook_type_mapping.get(media_type)
-        if webhook_key:
-            specific_webhook_url = _get_webhook_url_if_enabled(webhook_key)
-            if specific_webhook_url:
-                self.logger.debug(f"Using specific {webhook_key} webhook for {media_type}")
-                return specific_webhook_url
-
-        # Fall back to general/default webhook
-        default_webhook_url = _get_webhook_url_if_enabled("default")
-        if default_webhook_url:
-            self.logger.debug(f"Using default webhook for {media_type}")
-            return default_webhook_url
-
-        # No webhook configured
-        self.logger.warning(f"No webhook configured for media type: {media_type}")
-        return None
+    def _template_name(self, mode: str, action: str) -> str:
+        """The configured template file for a notification, or the shipped one when none is configured."""
+        setting = template_setting(mode, action)
+        configured = getattr(self.templates_config, setting, None) if self.templates_config else None
+        return configured or shipped_template_name(setting)
     
     def get_queue_stats(self) -> Dict[str, Any]:
         """
@@ -848,139 +862,35 @@ class DiscordNotifier:
                 logger.error(f"Notification failed: {result['error']}")
             ```
         """
-        # Initialize webhook_url early to avoid reference errors
         webhook_url = None
 
         try:
-            # Get appropriate webhook URL for this media type
-            webhook_url = self.get_webhook_url(item.item_type)
+            webhook_key, webhook_url = self._route(item.item_type)
             if not webhook_url:
+                self.logger.warning(f"No webhook configured for media type: {item.item_type}")
                 return {
                     "success": False,
                     "error": f"No webhook configured for media type: {item.item_type}",
                     "webhook_url": None
                 }
 
-            self.logger.debug(f"Preparing notification for {item.name} ({item.item_type}) via {webhook_url}")
+            thumbnail_url = await self._thumbnail_for(item)
+            mode, delay_seconds, max_items = self._grouping(webhook_key)
 
-            # Generate thumbnail URL with fallback for episodes
-            self.logger.debug(f"Checking MediaItem for image tags:")
-            self.logger.debug(f"  hasattr primary_image_tag: {hasattr(item, 'primary_image_tag')}")
-            self.logger.debug(f"  hasattr backdrop_image_tag: {hasattr(item, 'backdrop_image_tag')}")
-            self.logger.debug(f"  hasattr logo_image_tag: {hasattr(item, 'logo_image_tag')}")
-
-            primary_tag = getattr(item, 'primary_image_tag', None)
-            backdrop_tag = getattr(item, 'backdrop_image_tag', None)
-            logo_tag = getattr(item, 'logo_image_tag', None)
-
-            self.logger.debug(f"Retrieved from MediaItem:")
-            self.logger.debug(f"  primary_tag value: {primary_tag}")
-            self.logger.debug(f"  backdrop_tag value: {backdrop_tag}")
-            self.logger.debug(f"  logo_tag value: {logo_tag}")
-            self.logger.debug(f"  primary_tag type: {type(primary_tag)}")
-
-            # For episodes without their own images, try series images
-            if item.item_type == 'Episode':
-                if not primary_tag and hasattr(item, 'series_primary_image_tag'):
-                    primary_tag = item.series_primary_image_tag
-                if not backdrop_tag and hasattr(item, 'parent_backdrop_image_tag'):
-                    backdrop_tag = item.parent_backdrop_image_tag
-                if not logo_tag and hasattr(item, 'parent_logo_image_tag'):
-                    logo_tag = item.parent_logo_image_tag
-
-            # Generate thumbnail URL
-            thumbnail_url = await self.thumbnail_manager.get_thumbnail_url(
-                item_id=item.item_id if primary_tag == getattr(item, 'primary_image_tag', None) else getattr(item,
-                                                                                                             'series_id',
-                                                                                                             item.item_id),
-                media_type=item.item_type,
-                primary_image_tag=primary_tag,
-                backdrop_image_tag=backdrop_tag,
-                logo_image_tag=logo_tag
-            )
-
-            # Render Discord embed using templates
-            embed_data = await self.render_embed(item, action, thumbnail_url, changes, metadata)
-            
-            # Log the embed data for debugging
-            self.logger.debug(f"Embed data returned from render_embed:")
-            self.logger.debug(f"  Type: {type(embed_data)}")
-            self.logger.debug(f"  Keys: {list(embed_data.keys()) if isinstance(embed_data, dict) else 'Not a dict'}")
-            if isinstance(embed_data, dict) and 'embeds' not in embed_data:
-                self.logger.error(f"ERROR: embed_data missing 'embeds' key! Data: {embed_data}")
-
-            # Check rate limits and queue if necessary
-            if await self.is_rate_limited(webhook_url):
-                # Queue the notification instead of dropping it
-                try:
-                    # Check if queue is full
-                    if self.notification_queue.full():
-                        self.logger.error(f"Notification queue is full ({self.max_queue_size} items), dropping notification for {item.name}")
-                        self.queue_stats['total_failed'] += 1
-                        return {
-                            "success": False,
-                            "error": "Queue full",
-                            "webhook_url": webhook_url
-                        }
-                    
-                    # Prepare webhook data
-                    webhook_data = {
-                        "embeds": embed_data.get("embeds", [embed_data]) if isinstance(embed_data, dict) else [],
-                        "username": "Jellynouncer"
-                    }
-                    
-                    # Queue the notification
-                    notification_item = {
-                        'webhook_url': webhook_url,
-                        'data': webhook_data,
-                        'item_name': item.name,
-                        'retry_count': 0,
-                        'queued_at': time.time()
-                    }
-                    
-                    await self.notification_queue.put(notification_item)
-                    self.queue_stats['total_queued'] += 1
-                    self.queue_stats['current_queue_size'] = self.notification_queue.qsize()
-                    
-                    self.logger.info(f"Rate limited - queued notification for {item.name} (queue size: {self.notification_queue.qsize()})")
-                    
-                    return {
-                        "success": True,
-                        "queued": True,
-                        "message": f"Notification queued due to rate limit",
-                        "queue_size": self.notification_queue.qsize(),
-                        "webhook_url": webhook_url
-                    }
-                except asyncio.QueueFull:
-                    self.logger.error(f"Failed to queue notification for {item.name} - queue full")
-                    self.queue_stats['total_failed'] += 1
-                    return {
-                        "success": False,
-                        "error": "Queue full",
-                        "webhook_url": webhook_url
-                    }
-
-            # Send the webhook
-            webhook_data = {
-                "embeds": embed_data.get("embeds", [embed_data]) if isinstance(embed_data, dict) else [],
-                "username": "Jellynouncer"
-            }
-
-            success = await self.send_webhook(webhook_url, webhook_data)
-
-            if success:
-                self.logger.info(f"Discord notification sent for {item.name} ({item.item_type})")
+            if mode != "none" and action in GROUPABLE_ACTIONS:
+                pending = PendingNotification(action, item, list(changes or []), metadata, thumbnail_url)
+                batch_size = await self._add_to_batch(webhook_url, mode, delay_seconds, max_items, pending)
                 return {
                     "success": True,
-                    "message": f"Notification sent for {item.name}",
+                    "queued": True,
+                    "batched": True,
+                    "batch_size": batch_size,
+                    "message": f"Notification for {item.name} added to its {mode} group",
                     "webhook_url": webhook_url
                 }
-            else:
-                return {
-                    "success": False,
-                    "error": "Webhook request failed",
-                    "webhook_url": webhook_url
-                }
+
+            embed_data = await self.render_embed(item, action, thumbnail_url, changes, metadata)
+            return await self._deliver(webhook_url, embed_data, item.name)
 
         except Exception as e:
             self.logger.error(f"Error sending Discord notification: {e}", exc_info=True)
@@ -989,6 +899,123 @@ class DiscordNotifier:
                 "error": str(e),
                 "webhook_url": webhook_url
             }
+
+    async def _thumbnail_for(self, item: MediaItem) -> Optional[str]:
+        """The best available image URL for an item; an episode without its own images uses its series' images."""
+        primary_tag = getattr(item, 'primary_image_tag', None)
+        backdrop_tag = getattr(item, 'backdrop_image_tag', None)
+        logo_tag = getattr(item, 'logo_image_tag', None)
+        image_item_id = item.item_id
+        if item.item_type == 'Episode':
+            if not primary_tag and getattr(item, 'series_primary_image_tag', None):
+                primary_tag = item.series_primary_image_tag
+                image_item_id = getattr(item, 'series_id', None) or item.item_id
+            backdrop_tag = backdrop_tag or getattr(item, 'parent_backdrop_image_tag', None)
+            logo_tag = logo_tag or getattr(item, 'parent_logo_image_tag', None)
+        return await self.thumbnail_manager.get_thumbnail_url(
+            item_id=image_item_id,
+            media_type=item.item_type,
+            primary_image_tag=primary_tag,
+            backdrop_image_tag=backdrop_tag,
+            logo_image_tag=logo_tag
+        )
+
+    async def _deliver(self, webhook_url: str, embed_data: Dict[str, Any], label: str) -> Dict[str, Any]:
+        """Sends a rendered notification, queueing it while the webhook is rate limited."""
+        webhook_data = {
+            "embeds": embed_data.get("embeds", [embed_data]) if isinstance(embed_data, dict) else [],
+            "username": "Jellynouncer"
+        }
+
+        if await self.is_rate_limited(webhook_url):
+            if self.notification_queue.full():
+                self.logger.error(f"Notification queue is full ({self.max_queue_size} items), dropping notification for {label}")
+                self.queue_stats['total_failed'] += 1
+                return {"success": False, "error": "Queue full", "webhook_url": webhook_url}
+            await self.notification_queue.put({
+                'webhook_url': webhook_url,
+                'data': webhook_data,
+                'item_name': label,
+                'retry_count': 0,
+                'queued_at': time.time()
+            })
+            self.queue_stats['total_queued'] += 1
+            self.queue_stats['current_queue_size'] = self.notification_queue.qsize()
+            self.logger.info(f"Rate limited - queued notification for {label} (queue size: {self.notification_queue.qsize()})")
+            return {
+                "success": True,
+                "queued": True,
+                "message": "Notification queued due to rate limit",
+                "queue_size": self.notification_queue.qsize(),
+                "webhook_url": webhook_url
+            }
+
+        if await self.send_webhook(webhook_url, webhook_data):
+            self.logger.info(f"Discord notification sent for {label}")
+            return {"success": True, "message": f"Notification sent for {label}", "webhook_url": webhook_url}
+        return {"success": False, "error": "Webhook request failed", "webhook_url": webhook_url}
+
+    async def _add_to_batch(self, webhook_url: str, mode: str, delay_seconds: float, max_items: int,
+                            pending: PendingNotification) -> int:
+        """Adds a notification to its batch, starting the batch's delay timer when it is the first one, and
+        sends the batch at once when it reaches max_items. Returns the batch size after adding."""
+        key = (webhook_url, mode) + batch_key(mode, pending.action, pending.item.item_type)
+        batch = self._batches.get(key)
+        if batch is None:
+            batch = {"entries": [], "timer": None}
+            self._batches[key] = batch
+            timer = asyncio.create_task(self._flush_after(key, delay_seconds))
+            self._batch_timers.add(timer)
+            timer.add_done_callback(self._batch_timers.discard)
+            batch["timer"] = timer
+        batch["entries"].append(pending)
+        size = len(batch["entries"])
+        if size >= max_items:
+            await self._flush_batch(key)
+        return size
+
+    async def _flush_after(self, key: Tuple, delay_seconds: float) -> None:
+        await asyncio.sleep(delay_seconds)
+        try:
+            await self._flush_batch(key)
+        except Exception as e:
+            self.logger.error(f"Failed to send a grouped notification: {e}", exc_info=True)
+
+    async def _flush_batch(self, key: Tuple) -> None:
+        """Sends one batch: a single item with its individual template, several with the grouped template of
+        the webhook's mode, and each item individually if the grouped template cannot render."""
+        batch = self._batches.pop(key, None)
+        if batch is None:
+            return
+        timer = batch["timer"]
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+        webhook_url, mode = key[0], key[1]
+        entries: List[PendingNotification] = batch["entries"]
+
+        if len(entries) > 1:
+            embed_data = self.render_group(mode, entries[0].action, entries)
+            if embed_data is not None:
+                await self._deliver(webhook_url, embed_data, f"{len(entries)} grouped items")
+                return
+            self.logger.warning(f"Grouped template failed; sending {len(entries)} notifications individually")
+
+        for entry in entries:
+            embed_data = await self.render_embed(entry.item, entry.action, entry.thumbnail_url, entry.changes, entry.metadata)
+            await self._deliver(webhook_url, embed_data, entry.item.name)
+
+    async def flush_all_batches(self) -> None:
+        """Sends every batch now, without waiting for its delay."""
+        for key in list(self._batches):
+            await self._flush_batch(key)
+
+    def pending_batch_counts(self) -> Dict[str, int]:
+        """Numbers of new and upgraded items waiting in batches."""
+        counts = {"new_items": 0, "upgraded_items": 0}
+        for batch in self._batches.values():
+            for entry in batch["entries"]:
+                counts["new_items" if entry.action == "new_item" else "upgraded_items"] += 1
+        return counts
 
     async def send_server_status(self, template_data: Dict[str, Any]) -> bool:
         """
@@ -1239,239 +1266,15 @@ class DiscordNotifier:
             # Returns Discord embed structure ready for webhook
             ```
         """
-        # Convert item to dictionary for template
-        item_dict = asdict(item)
+        template_vars = self._common_template_variables(action, changes, thumbnail_url)
+        template_vars["item"] = self._item_template_dict(item, metadata)
+        template_vars["tvdb_attribution_needed"] = bool(getattr(item, 'has_tvdb_metadata', False))
 
-        # Add metadata from the passed parameter if available
-        if metadata:
-            self.logger.debug("Adding metadata from parameter")
-            if 'omdb' in metadata and metadata['omdb']:
-                self.logger.debug("  - Adding OMDb metadata")
-                omdb_data = metadata['omdb']
-                item_dict['omdb'] = omdb_data.to_dict() if hasattr(omdb_data, 'to_dict') else omdb_data
-            
-            if 'tmdb' in metadata and metadata['tmdb']:
-                self.logger.debug("  - Adding TMDb metadata")
-                tmdb_data = metadata['tmdb']
-                item_dict['tmdb'] = tmdb_data.to_dict() if hasattr(tmdb_data, 'to_dict') else tmdb_data
-            
-            if 'tvdb' in metadata and metadata['tvdb']:
-                self.logger.debug("  - Adding TVDb metadata")
-                tvdb_data = metadata['tvdb']
-                item_dict['tvdb'] = tvdb_data.to_dict() if hasattr(tvdb_data, 'to_dict') else tvdb_data
-            
-            if 'ratings' in metadata and metadata['ratings']:
-                self.logger.debug("  - Adding ratings data")
-                item_dict['ratings'] = metadata['ratings']
-        else:
-            # Try to get metadata from item attributes (backward compatibility)
-            if hasattr(item, 'omdb') and 'omdb' not in item_dict:
-                self.logger.debug("⚠️ OMDb metadata lost in asdict() - manually adding")
-                omdb_data = getattr(item, 'omdb', None)
-                if omdb_data:
-                    item_dict['omdb'] = omdb_data.to_dict() if hasattr(omdb_data, 'to_dict') else omdb_data
-
-            if hasattr(item, 'tmdb') and 'tmdb' not in item_dict:
-                self.logger.debug("⚠️ TMDb metadata lost in asdict() - manually adding")
-                tmdb_data = getattr(item, 'tmdb', None)
-                if tmdb_data:
-                    item_dict['tmdb'] = tmdb_data.to_dict() if hasattr(tmdb_data, 'to_dict') else tmdb_data
-
-            if hasattr(item, 'tvdb') and 'tvdb' not in item_dict:
-                self.logger.debug("⚠️ TVDb metadata lost in asdict() - manually adding")
-                tvdb_data = getattr(item, 'tvdb', None)
-                if tvdb_data:
-                    item_dict['tvdb'] = tvdb_data.to_dict() if hasattr(tvdb_data, 'to_dict') else tvdb_data
-
-            if hasattr(item, 'ratings') and 'ratings' not in item_dict:
-                self.logger.debug("⚠️ Ratings data lost in asdict() - manually adding")
-                item_dict['ratings'] = getattr(item, 'ratings', {})
-
-        self.logger.debug(f"Final item_dict keys: {list(item_dict.keys())}")
-        self.logger.debug("=" * 60)
-
-        # Prepare template variables with standardized image parameters
-        template_vars = {
-            "item": item_dict,  # Use our enhanced dict
-            "action": action,
-            "thumbnail_url": thumbnail_url,
-            "changes": changes or [],
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "server_url": self.thumbnail_manager.base_url,
-            "jellyfin_url": self.thumbnail_manager.base_url,  # Keep both for backward compatibility
-            "color": self._get_notification_color(action, changes),
-            "jellyfin_icon_url": JELLYFIN_ICON_URL,
-            "timestamp_unix": int(time.time()),
-            # Standardized image parameters
-            "image_quality": 90,
-            "image_max_width": 500,
-            "image_max_height": 400,
-            # Additional useful template variables
-            "tvdb_attribution_needed": hasattr(item, 'has_tvdb_metadata') and getattr(item, 'has_tvdb_metadata', False),
-            # Set based on whether tvdb metadata was fetched
-        }
-
-        def _get_webhook_grouping_config() -> Dict[str, Any]:
-            """
-            Get grouping configuration for the appropriate webhook.
-
-            Returns:
-                Dict[str, Any]: Grouping configuration from webhook config
-            """
-            # Determine which webhook would be used for this item
-            if item.item_type in ["Movie"]:
-                webhook_key = "movies"
-            elif item.item_type in ["Series", "Season", "Episode"]:
-                webhook_key = "tv"
-            elif item.item_type in ["Audio", "MusicAlbum", "MusicArtist"]:
-                webhook_key = "music"
-            else:
-                webhook_key = "default"
-
-            # Get the webhook configuration
-            webhook_config = self.config.webhooks.get(webhook_key)
-            if webhook_config and hasattr(webhook_config, 'grouping'):
-                return webhook_config.grouping
-
-            # Fall back to default webhook if specific one not found
-            default_config = self.config.webhooks.get("default")
-            if default_config and hasattr(default_config, 'grouping'):
-                return default_config.grouping
-
-            # Return empty config if no grouping found
-            return {}
-
-        def _get_template_for_action_and_grouping(action_type: str, grouping_cfg: Dict[str, Any]) -> List[str]:
-            """
-            Get template filename(s) to try based on action and grouping configuration.
-
-            Args:
-                action_type (str): Action type ("new_item" or "upgraded_item")
-                grouping_cfg (Dict[str, Any]): Grouping configuration from webhook
-
-            Returns:
-                List[str]: List of template filenames to try in order of preference
-            """
-            # Get grouping mode from config
-            grouping_mode = grouping_cfg.get("mode", "none")
-
-            # Import templates_config from the webhook service
-            # Note: This would need to be passed to the Discord service during initialization
-            # For now, we'll use the default template configuration
-
-            candidates = []
-
-            if action_type == "new_item":
-                if grouping_mode == "event_type" or grouping_mode == "by_event":
-                    candidates.append("new_items_by_event.j2")
-                elif grouping_mode == "content_type" or grouping_mode == "by_type":
-                    candidates.append("new_items_by_type.j2")
-                elif grouping_mode == "grouped" or grouping_mode == "both":
-                    candidates.append("new_items_grouped.j2")
-
-                # Always fall back to individual template
-                candidates.append("new_item.j2")
-
-            elif action_type == "upgraded_item":
-                if grouping_mode == "event_type" or grouping_mode == "by_event":
-                    candidates.append("upgraded_items_by_event.j2")
-                elif grouping_mode == "content_type" or grouping_mode == "by_type":
-                    candidates.append("upgraded_items_by_type.j2")
-                elif grouping_mode == "grouped" or grouping_mode == "both":
-                    candidates.append("upgraded_items_grouped.j2")
-
-                # Always fall back to individual template
-                candidates.append("upgraded_item.j2")
-
-            else:
-                # Unknown action, fall back to basic templates
-                self.logger.warning(f"Unknown action type: {action_type}, falling back to new_item template")
-                candidates.extend(["new_item.j2", "upgraded_item.j2"])
-
-            return candidates
-
-        # Get grouping configuration for this webhook
-        grouping_config = _get_webhook_grouping_config()
-        self.logger.debug(f"Grouping config for {item.item_type}: {grouping_config}")
-
-        # Get template candidates based on action and grouping
-        template_candidates = _get_template_for_action_and_grouping(action, grouping_config)
-        self.logger.debug(f"Template candidates for {action}: {template_candidates}")
-
-        rendered = None
-
-        # Try to find and render appropriate template
-        for template_name in template_candidates:
-            try:
-                # Track template rendering performance
-                import time
-                render_start = time.perf_counter()
-                
-                template = self.jinja_env.get_template(template_name)
-                rendered = template.render(**template_vars)
-                
-                # Calculate rendering time
-                render_time_ms = (time.perf_counter() - render_start) * 1000
-                
-                # Update performance statistics
-                self.template_stats['render_count'] += 1
-                self.template_stats['total_render_time_ms'] += render_time_ms
-                
-                if render_time_ms > self.template_stats['slowest_render_ms']:
-                    self.template_stats['slowest_render_ms'] = render_time_ms
-                    self.template_stats['slowest_template'] = template_name
-                
-                # Log performance metrics
-                if render_time_ms > 10:  # Log if slower than 10ms
-                    self.logger.warning(f"Template {template_name} took {render_time_ms:.2f}ms to render")
-                else:
-                    self.logger.debug(f"Template {template_name} rendered in {render_time_ms:.2f}ms")
-
-                # ADD: Template debugging
-                self._log_template_rendering_debug(template_name, template_vars, rendered)
-
-                embed_data = json.loads(rendered)
-
-                self.logger.debug(f"Successfully using template {template_name} for {item.name}")
+        setting = template_setting("none", action)
+        for template_name in dict.fromkeys([self._template_name("none", action), shipped_template_name(setting)]):
+            embed_data = self._render_template(template_name, template_vars)
+            if embed_data is not None:
                 return embed_data
-
-            except TemplateNotFound:
-                self.logger.debug(f"Template not found: {template_name}")
-                continue
-            except TemplateSyntaxError as e:
-                self.logger.error(f"❌ Template Syntax Error in {template_name}:")
-                self.logger.error(f"  - Error: {e.message}")
-                if hasattr(e, 'lineno') and e.lineno:
-                    self.logger.error(f"  - Line number: {e.lineno}")
-                if hasattr(e, 'filename'):
-                    self.logger.error(f"  - File: {e.filename}")
-                self.logger.error(f"  - Full error: {str(e)}")
-                continue
-            except json.JSONDecodeError as e:
-                self.logger.error(f"❌ JSON Decode Error in {template_name}:")
-                self.logger.error(f"  - Error: {e.msg}")
-                self.logger.error(f"  - Position: {e.pos}")
-                self.logger.error(f"  - Line: {e.lineno}, Column: {e.colno}")
-                
-                # Enhanced context display with line numbers
-                if rendered:
-                    self._log_json_error_context(rendered, e.pos, e.lineno, e.colno)
-                
-                # Log the raw rendered output for debugging
-                if self.logger.isEnabledFor(logging.DEBUG):
-                    self.logger.debug("Raw rendered template output:")
-                    for i, line in enumerate(rendered.splitlines(), 1):
-                        if max(1, e.lineno - 2) <= i <= e.lineno + 2:
-                            marker = " >>> " if i == e.lineno else "     "
-                            self.logger.debug(f"{marker}Line {i:3d}: {line}")
-                continue
-            except Exception as e:
-                self.logger.error(f"❌ Unexpected error rendering template {template_name}:")
-                self.logger.error(f"  - Error type: {type(e).__name__}")
-                self.logger.error(f"  - Error: {str(e)}")
-                import traceback
-                self.logger.error(f"  - Traceback:\n{traceback.format_exc()}")
-                continue
 
         # Fallback to basic embed if all templates fail
         self.logger.warning(f"All templates failed, using basic embed for {item.name}")
@@ -1479,6 +1282,8 @@ class DiscordNotifier:
         # Create appropriate title based on action and item type
         if action == "upgraded_item":
             title_prefix = "📈 Upgraded"
+        elif action == "deleted_item":
+            title_prefix = "🗑️ Removed"
         else:
             title_prefix = "✨ New"
 
@@ -1487,7 +1292,7 @@ class DiscordNotifier:
             emoji = "📺"
             if hasattr(item, 'series_name') and item.series_name:
                 title = f"{emoji} {title_prefix} Episode: {item.series_name}"
-                description = f"S{getattr(item, 'season_number', 0):02d}E{getattr(item, 'episode_number', 0):02d} • {item.name}"
+                description = f"S{item.season_number or 0:02d}E{item.episode_number or 0:02d} • {item.name}"
             else:
                 title = f"{emoji} {title_prefix} Episode"
                 description = item.name
@@ -1514,19 +1319,96 @@ class DiscordNotifier:
         else:
             embed_color = 65280  # Green for new items
 
-        # Return in the same format as templates (with embeds array)
-        return {
-            "embeds": [{
-                "title": title,
-                "description": description,
-                "color": embed_color,
-                "image": {"url": thumbnail_url} if thumbnail_url else {},
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "footer": {
-                    "text": f"{item.server_name or 'Jellyfin'} • {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
-                }
-            }]
+        embed = {
+            "title": title,
+            "description": description,
+            "color": embed_color,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "footer": {
+                "text": f"{item.server_name or 'Jellyfin'} • {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+            }
         }
+        if thumbnail_url:
+            embed["image"] = {"url": thumbnail_url}
+        return {"embeds": [embed]}
+
+    def _item_template_dict(self, item: MediaItem, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """The item as templates see it: asdict(item) plus the omdb, tmdb, tvdb and ratings metadata."""
+        item_dict = asdict(item)
+        for key in ("omdb", "tmdb", "tvdb"):
+            data = (metadata or {}).get(key)
+            if data:
+                item_dict[key] = data.to_dict() if hasattr(data, 'to_dict') else data
+        if metadata and metadata.get("ratings"):
+            item_dict["ratings"] = metadata["ratings"]
+        return item_dict
+
+    def _common_template_variables(self, action: str, changes: Optional[List], thumbnail_url: Optional[str]) -> Dict[str, Any]:
+        """The variables every notification template receives besides the item or the batch."""
+        base_url = self.thumbnail_manager.base_url if self.thumbnail_manager else ""
+        return {
+            "action": action,
+            "thumbnail_url": thumbnail_url,
+            "changes": changes or [],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp_unix": int(time.time()),
+            "server_url": base_url,
+            "jellyfin_url": base_url,
+            "jellyfin_icon_url": JELLYFIN_ICON_URL,
+            "color": self._get_notification_color(action, changes),
+            "image_quality": 90,
+            "image_max_width": 500,
+            "image_max_height": 400,
+            "tvdb_attribution_needed": False,
+        }
+
+    def render_group(self, mode: str, action: str, entries: List[PendingNotification]) -> Optional[Dict[str, Any]]:
+        """Renders a batch with the grouped template for the mode and action (configured, then shipped);
+        None when neither renders."""
+        first = entries[0]
+        variables = self._common_template_variables(action, first.changes, first.thumbnail_url)
+        variables["item"] = self._item_template_dict(first.item, first.metadata)
+        variables.update(group_variables(
+            (entry.action, self._item_template_dict(entry.item, entry.metadata), entry.changes) for entry in entries
+        ))
+        setting = template_setting(mode, action)
+        for template_name in dict.fromkeys([self._template_name(mode, action), shipped_template_name(setting)]):
+            embed_data = self._render_template(template_name, variables)
+            if embed_data is not None:
+                return embed_data
+        return None
+
+    def _render_template(self, template_name: str, template_vars: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Renders one template to the Discord payload it describes; None, with the reason logged, when the
+        template is missing, does not compile, raises, or does not produce JSON."""
+        rendered = None
+        try:
+            render_start = time.perf_counter()
+            rendered = self.jinja_env.get_template(template_name).render(**template_vars)
+            render_time_ms = (time.perf_counter() - render_start) * 1000
+
+            self.template_stats['render_count'] += 1
+            self.template_stats['total_render_time_ms'] += render_time_ms
+            if render_time_ms > self.template_stats['slowest_render_ms']:
+                self.template_stats['slowest_render_ms'] = render_time_ms
+                self.template_stats['slowest_template'] = template_name
+            self.logger.debug(f"Template {template_name} rendered in {render_time_ms:.2f}ms")
+
+            self._log_template_rendering_debug(template_name, template_vars, rendered)
+            return json.loads(rendered)
+
+        except TemplateNotFound:
+            self.logger.error(f"Template not found: {template_name}")
+        except TemplateSyntaxError as e:
+            self.logger.error(f"Template syntax error in {template_name} line {e.lineno}: {e.message}")
+        except json.JSONDecodeError as e:
+            self.logger.error(f"Template {template_name} produced invalid JSON: {e.msg} "
+                              f"(line {e.lineno}, column {e.colno})")
+            if rendered:
+                self._log_json_error_context(rendered, e.pos, e.lineno, e.colno)
+        except Exception as e:
+            self.logger.error(f"Error rendering template {template_name}: {type(e).__name__}: {e}", exc_info=True)
+        return None
 
     def _make_serializable(self, obj):
         """

@@ -584,7 +584,8 @@ class WebDatabaseManager:
     async def record_webhook_event(self, event_type: str, item_type: Optional[str] = None,
                                    channel: Optional[str] = None):
         """
-        Counts an event in the notification_stats row of the current UTC hour.
+        Counts an event in the notification_stats row of the current UTC hour. A write that fails is logged and
+        not raised, so a statistics error never fails the work being counted.
 
         Args:
             event_type: A key of EVENT_COUNTERS; any other event is logged and not counted
@@ -607,9 +608,12 @@ class WebDatabaseManager:
             counts[content] = 1
         
         now = datetime.now(timezone.utc)
-        with self._connect() as conn:
-            conn.execute(COUNT_EVENT_SQL, (now.strftime(HOUR_BUCKET), now.strftime("%Y-%m-%d"),
-                                           *(counts[column] for column in STAT_COUNTERS)))
+        try:
+            with self._connect() as conn:
+                conn.execute(COUNT_EVENT_SQL, (now.strftime(HOUR_BUCKET), now.strftime("%Y-%m-%d"),
+                                               *(counts[column] for column in STAT_COUNTERS)))
+        except sqlite3.Error as error:
+            logger.warning(f"Could not count {event_type} in the statistics: {error}")
     
     async def record_notification_event(self, event_type: str, item_type: Optional[str] = None,
                                         success: bool = True, webhook_name: Optional[str] = None):

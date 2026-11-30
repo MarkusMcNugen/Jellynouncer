@@ -94,6 +94,17 @@ async def test_an_added_item_without_changes_is_counted_as_a_metadata_update(ser
     assert (row["webhooks_received"], row["webhooks_processed"], row["metadata_only_updates"]) == (1, 1, 1)
 
 
+async def test_a_statistics_write_that_fails_does_not_fail_the_webhook(service):
+    with service.web_db._connect() as conn:
+        conn.execute("DROP TABLE notification_stats")
+    service.jellyfin.add(MediaItem(item_id="i1", name="Inception", item_type="Movie", video_height=2160))
+
+    result = await service.process_webhook(payload("i1", "Inception", "ItemAdded"))
+
+    assert result["action"] == "new_item", result
+    assert [sent[0] for sent in service.discord.sent] == ["new_item"]
+
+
 async def test_an_added_item_jellyfin_cannot_return_is_counted_as_failed(service):
     result = await service.process_webhook(payload("h1", "Hereditary", "ItemAdded"))
 

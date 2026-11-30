@@ -328,7 +328,7 @@ async def receive_webhook(request: Request):
             "ItemId": "abc123",
             "Name": "The Matrix",
             "ItemType": "Movie",
-            "NotificationType": "library.new"
+            "NotificationType": "ItemAdded"
         }
         ```
     """
@@ -673,7 +673,7 @@ async def trigger_manual_sync():
     Note:
         The sync runs in the background, so this endpoint returns immediately.
         Use the /stats endpoint to monitor sync progress and completion.
-        Multiple sync requests will be queued to prevent resource conflicts.
+        A request while a sync is running is refused with 409.
     """
     if webhook_service is None:
         raise HTTPException(

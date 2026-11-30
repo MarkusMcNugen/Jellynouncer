@@ -4,13 +4,15 @@
 /.idea/misc.xml
 CLAUDE.md
 /.claude/settings.local.json
-/__pycache__
 /.claude
 
-# Python cache in module directory
-jellynouncer/__pycache__/
-jellynouncer/*.pyc
-jellynouncer/*.pyo
+# Python bytecode
+__pycache__/
+*.py[co]
+
+# Runtime data written by a local run (databases, certificates)
+/data/
+
 web/PERFORMANCE_OPTIMIZATIONS.md
 web/IMPLEMENTATION_GUIDE.md
 /web/node_modules

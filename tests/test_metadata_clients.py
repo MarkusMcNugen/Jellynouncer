@@ -22,6 +22,31 @@ async def test_tvdb_logs_in_with_the_subscriber_pin_and_uses_its_own_settings():
     assert (client.pin, client.cache_ttl, client.timeout.total, client.max_retries) == ("1234", 12 * 3600, 7, 2)
 
 
+async def test_jellyfin_sees_the_configured_client_and_device(monkeypatch):
+    identities = []
+
+    class Configuration:
+        def __init__(self):
+            self.data = {}
+
+        def app(self, *identity):
+            identities.append(identity)
+
+    class Client:
+        def __init__(self):
+            self.config = Configuration()
+            server = {"ServerName": "Home", "Version": "10.10.7"}
+            self.jellyfin = SimpleNamespace(try_server=lambda: server, get_system_info=lambda: server)
+
+    monkeypatch.setattr("jellynouncer.jellyfin_api.JellyfinClient", Client)
+    api = JellyfinAPI(JellyfinConfig.model_construct(
+        server_url="http://jellyfin:8096", api_key="k" * 32, user_id="u" * 32, client_name="Jellynouncer",
+        client_version="2.0.0", device_name="living-room", device_id="device-7"))
+
+    assert await api.connect()
+    assert identities == [("Jellynouncer", "2.0.0", "living-room", "device-7")]
+
+
 async def test_a_jellyfin_request_does_not_hold_the_event_loop():
     api = JellyfinAPI(JellyfinConfig.model_construct(server_url="http://jellyfin:8096", api_key="k" * 32,
                                                      user_id="u" * 32))

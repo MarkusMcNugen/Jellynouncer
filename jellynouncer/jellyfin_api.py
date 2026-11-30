@@ -192,7 +192,8 @@ class JellyfinAPI:
 
                 # Create and configure Jellyfin client
                 self.client = JellyfinClient()
-                self.client.config.app("Jellynouncer", "1.0.0", "jellynouncer", "1.0.0")
+                self.client.config.app(self.config.client_name, self.config.client_version,
+                                       self.config.device_name, self.config.device_id)
 
                 # Auto-enable SSL verification for HTTPS URLs
                 if self.config.server_url.lower().startswith('https://'):

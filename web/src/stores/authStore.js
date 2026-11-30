@@ -58,9 +58,9 @@ const useAuthStore = create(
           return false
         } catch (error) {
           logger.warn('Auth check failed', { status: error.response?.status, message: error.message })
-          // If we can't check auth status, assume it's not required
-          set({ authRequired: false, isAuthenticated: true })
-          return true
+          // An unanswered status check grants nothing; the API still decides every request
+          set({ isAuthenticated: false })
+          return false
         }
       },
 

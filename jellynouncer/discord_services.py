@@ -35,10 +35,12 @@ from collections import OrderedDict
 from dataclasses import asdict
 
 import aiohttp
-from jinja2 import Environment, FileSystemLoader, TemplateNotFound, TemplateSyntaxError
+from jinja2 import TemplateNotFound, TemplateSyntaxError
+from jinja2.sandbox import SandboxedEnvironment
 
 from .config_models import DiscordConfig
 from .media_models import MediaItem
+from .template_files import create_template_environment
 from .utils import get_logger
 
 
@@ -430,7 +432,7 @@ class DiscordNotifier:
         thumbnail_manager (ThumbnailManager): Thumbnail URL management
         session (aiohttp.ClientSession): HTTP session for webhook requests
         rate_limits (Dict): Rate limiting state per webhook URL
-        jinja_env (Environment): Jinja2 template environment
+        jinja_env (SandboxedEnvironment): Jinja2 template environment
         logger (logging.Logger): Component-specific logger
 
     Example:
@@ -456,7 +458,7 @@ class DiscordNotifier:
         self.session: Optional[aiohttp.ClientSession] = None
         self.notifications_config = None
         self.rate_limits: Dict[str, Dict[str, Any]] = {}
-        self.jinja_env: Optional[Environment] = None
+        self.jinja_env: Optional[SandboxedEnvironment] = None
 
         # Create thumbnail manager internally (needs Jellyfin config from main config)
         # This will need to be set during initialize() when full config is available
@@ -513,30 +515,15 @@ class DiscordNotifier:
         self.thumbnail_manager.session = session
         # Don't call initialize() on thumbnail_manager since it would create another session
 
-        # Initialize template environment with performance optimizations
         if self.jinja_env is None:
-            from jinja2 import FileSystemBytecodeCache
             import os
-            
-            # Create bytecode cache directory in writable data directory
-            # Use /app/data for Docker or local data directory
+
+            # Compiled templates are cached under the writable data directory.
             data_dir = os.environ.get('DATA_DIR', '/app/data')
             cache_dir = os.path.join(data_dir, 'template_cache')
             os.makedirs(cache_dir, exist_ok=True)
-            
-            # Configure environment with caching for 8x performance improvement
-            self.jinja_env = Environment(
-                loader=FileSystemLoader(self.template_dir),
-                autoescape=True,  # Enable autoescape to prevent XSS vulnerabilities
-                trim_blocks=True,
-                lstrip_blocks=True,
-                cache_size=400,  # Cache up to 400 compiled templates in memory
-                auto_reload=False  # Disable auto-reload in production for performance
-            )
-            
-            # Enable bytecode caching for persistent template compilation
-            self.jinja_env.bytecode_cache = FileSystemBytecodeCache(cache_dir)
-            
+            self.jinja_env = create_template_environment(self.template_dir, cache_dir)
+
             self.logger.debug(f"Template environment initialized with directory: {self.template_dir}")
             self.logger.debug(f"Template bytecode cache directory: {cache_dir}")
             self.logger.info("Template caching enabled for improved performance")
@@ -1890,9 +1877,8 @@ class DiscordNotifier:
             Dict with validation results for each template
         """
         import os
-        from media_models import MediaItem
-        from metadata_omdb import OMDbMetadata, OMDbRating
-        from metadata_tmdb import TMDbMetadata
+        from .metadata_omdb import OMDbMetadata, OMDbRating
+        from .metadata_tmdb import TMDbMetadata
         
         results = {}
         
@@ -2040,28 +2026,18 @@ class DiscordNotifier:
             thumb_image_tag="008b18a341d9a4483100823dbb50a2fc"
         )
         
-        # Attach metadata to the item
-        sample_item.omdb = sample_omdb
-        sample_item.tmdb = sample_tmdb
-        sample_item.tvdb = None  # No TVDb data for this movie
-        sample_item.ratings = {
+        # MediaItem has slots, so the metadata goes into the template's dict, as render_embed does.
+        item_dict = asdict(sample_item)
+        item_dict['omdb'] = sample_omdb.to_dict() if hasattr(sample_omdb, 'to_dict') else asdict(sample_omdb)
+        item_dict['tmdb'] = sample_tmdb.to_dict() if hasattr(sample_tmdb, 'to_dict') else asdict(sample_tmdb)
+        item_dict['tvdb'] = None
+        item_dict['ratings'] = {
             'imdb': {'value': '9.0/10', 'normalized': 9.0, 'source': 'Internet Movie Database'},
             'imdb_score': '9.0',
             'imdb_votes': '5,044',
             'metascore': None,
             'tmdb': {'value': '7.2/10', 'normalized': 7.2, 'count': 73}
         }
-        
-        # Convert item to dict and manually add metadata (since it's not a dataclass field)
-        item_dict = asdict(sample_item)
-        
-        # Add metadata to dict (matching what happens in render_embed)
-        if sample_item.omdb:
-            item_dict['omdb'] = sample_omdb.to_dict() if hasattr(sample_omdb, 'to_dict') else asdict(sample_omdb)
-        if sample_item.tmdb:
-            item_dict['tmdb'] = sample_tmdb.to_dict() if hasattr(sample_tmdb, 'to_dict') else asdict(sample_tmdb)
-        if hasattr(sample_item, 'ratings'):
-            item_dict['ratings'] = sample_item.ratings
         
         # Sample template variables matching actual webhook processing
         sample_vars = {

@@ -162,6 +162,12 @@ except Exception as e:
     traceback.print_exc()
     raise
 
+from jellynouncer.template_files import (
+    create_template_environment,
+    restore_default_template as restore_shipped_template,
+    template_path,
+)
+
 if early_logger:
     early_logger.debug("All imports completed")
 print("[WEB_API MODULE] All module imports completed successfully", flush=True)
@@ -1174,17 +1180,17 @@ class WebInterfaceService:
             self.logger.error(f"Failed to update config: {e}")
             raise ValueError(f"Configuration update failed: {str(e)}")
     
-    @staticmethod
-    async def get_templates() -> List[Dict[str, Any]]:
+    def templates_dir(self) -> Path:
+        """The configured template directory, or ./templates before the configuration has loaded."""
+        if self.config is not None:
+            return Path(self.config.templates.directory)
+        return Path("templates")
+
+    async def get_templates(self) -> List[Dict[str, Any]]:
         """Get list of available templates"""
-        templates_dir = Path("templates")
         templates = []
-        
-        for template_file in templates_dir.glob("*.j2"):
-            # Read template metadata from first line comment if available
-            with open(template_file, 'r') as f:
-                _ = f.read()  # Read to check file is accessible but content not needed here
-                
+
+        for template_file in self.templates_dir().glob("*.j2"):
             templates.append({
                 "name": template_file.stem,
                 "filename": template_file.name,
@@ -1195,36 +1201,33 @@ class WebInterfaceService:
         
         return sorted(templates, key=lambda x: x["name"])
     
-    @staticmethod
-    async def get_template_content(name: str) -> str:
-        """Get template content"""
-        template_path = Path(f"templates/{name}.j2")
-        
-        if not template_path.exists():
+    async def get_template_content(self, name: str) -> str:
+        """Returns a template's text; raises ValueError for an invalid name or a missing template."""
+        path = template_path(self.templates_dir(), name)
+
+        if not path.exists():
             raise ValueError(f"Template {name} not found")
-        
-        with open(template_path, 'r') as f:
+
+        with open(path, 'r') as f:
             return f.read()
     
     async def save_template(self, name: str, content: str) -> bool:
-        """Save template content"""
-        # Ensure custom templates are prefixed
-        if not name.startswith("custom_") and not Path(f"templates/{name}.j2").exists():
+        """Saves a template; a name that is not an existing template is stored as custom_<name>. Raises
+        ValueError for an invalid name or invalid Jinja2 syntax."""
+        templates_dir = self.templates_dir()
+        if not name.startswith("custom_") and not template_path(templates_dir, name).exists():
             name = f"custom_{name}"
-        
-        template_path = Path(f"templates/{name}.j2")
-        
+
+        path = template_path(templates_dir, name)
+
         try:
-            # Validate Jinja2 syntax
-            from jinja2 import Environment, TemplateSyntaxError
-            env = Environment(autoescape=True)  # Enable autoescape for security
+            from jinja2 import TemplateSyntaxError
             try:
-                env.parse(content)
+                create_template_environment(templates_dir).parse(content)
             except TemplateSyntaxError as e:
                 raise ValueError(f"Invalid Jinja2 syntax: {str(e)}")
-            
-            # Save the template
-            with open(template_path, 'w') as f:
+
+            with open(path, 'w') as f:
                 f.write(content)
             
             self.logger.info(f"Saved template: {name}")
@@ -1237,10 +1240,10 @@ class WebInterfaceService:
             raise
     
     async def restore_default_template(self, name: str) -> bool:
-        """Restore a template to its default content"""
-        # This would need the original templates stored somewhere
-        # For now, we'll just indicate this needs implementation
-        raise NotImplementedError("Default template restoration not yet implemented")
+        """Replaces a template with the shipped one of the same name; raises ValueError when there is none."""
+        restore_shipped_template(name, self.templates_dir())
+        self.logger.info(f"Restored default template: {name}")
+        return True
     
     async def get_logs(self, query: LogQuery) -> List[Dict[str, Any]]:
         """Get log entries based on query parameters"""
@@ -2504,9 +2507,9 @@ async def restore_template(name: str, current_user: Optional[Dict] = Depends(che
             )
         
         return {"success": success, "message": "Template restored"}
-        
-    except NotImplementedError as e:
-        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
+
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

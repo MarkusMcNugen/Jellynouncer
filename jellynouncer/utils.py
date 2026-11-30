@@ -22,12 +22,14 @@ Version: 1.0.0
 License: MIT
 """
 
+import json
 import logging
 import logging.handlers
 import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Tuple
 
 # Try to import colorama for colored output
 try:
@@ -165,6 +167,27 @@ gradient_message_tracker = {
 }
 
 
+def configured_color_flags() -> Tuple[bool, bool]:
+    """
+    force_color_output and disable_color_output from the configuration file's server section, read without
+    validating the rest of the configuration, which logging setup must not do. The file is
+    /app/config/config.json, or config/config.json under the working directory; (False, False) when neither
+    is there or the file cannot be read as a JSON object.
+    """
+    for path in (Path("/app/config/config.json"), Path("config/config.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False, False
+        server = data.get("server") if isinstance(data, dict) else None
+        if not isinstance(server, dict):
+            return False, False
+        return bool(server.get("force_color_output", False)), bool(server.get("disable_color_output", False))
+    return False, False
+
+
 def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> logging.Logger:
     """
     Set up logging with rotation and custom formatting.
@@ -261,18 +284,8 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> loggin
     # Initialize colorama if available - colors on by default in Docker
     use_colors = False
     
-    # Try to load configuration to get color settings
-    config_force_color = False
-    config_disable_color = False
-    try:
-        from jellynouncer.config_models import ConfigurationValidator
-        validator = ConfigurationValidator()
-        config = validator.load_and_validate_config()
-        config_force_color = config.server.force_color_output
-        config_disable_color = config.server.disable_color_output
-    except:
-        # Config not available yet, use defaults
-        pass
+    # The color settings from the configuration file
+    config_force_color, config_disable_color = configured_color_flags()
     
     # Store debug messages to log after logger is set up
     color_debug_messages = []
@@ -855,17 +868,8 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
             in_docker = os.path.exists('/.dockerenv')
             has_tty = hasattr(sys.stdout, 'isatty') and sys.stdout.isatty()
             
-            # Try to get config settings
-            config_force_color = False
-            config_disable_color = False
-            try:
-                from jellynouncer.config_models import ConfigurationValidator
-                validator = ConfigurationValidator()
-                config = validator.load_and_validate_config()
-                config_force_color = config.server.force_color_output
-                config_disable_color = config.server.disable_color_output
-            except:
-                pass
+            # The color settings from the configuration file
+            config_force_color, config_disable_color = configured_color_flags()
             
             # Determine if we should use colors
             if config_disable_color or env_no_color:

@@ -53,12 +53,14 @@ def logged(*loggers):
 
 
 @pytest.fixture
-def config_file(tmp_path, monkeypatch):
-    """config/config.json under a temporary working directory, with no environment overrides set."""
+def config_file(tmp_path, monkeypatch, web_db):
+    """config/config.json under a temporary working directory, with no environment overrides set, beside a web
+    database holding the default security settings."""
     for name in ENV_OVERRIDES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(web_api.web_service, "config", None)
+    monkeypatch.setattr(web_api.web_service, "web_db", web_db)
     path = tmp_path / "config" / "config.json"
     path.parent.mkdir()
     return path
@@ -94,6 +96,26 @@ async def test_saving_the_config_page_unchanged_keeps_every_stored_secret(config
     assert secrets_of(saved) == secrets_of(stored)
     assert HIDDEN not in json.dumps(saved)
     assert web_api.web_service.config.web_interface.password == "web-password"
+
+
+async def test_the_config_page_shows_the_security_settings_in_force(config_file, tmp_path):
+    stored = stored_config(tmp_path)
+    stored["web_interface"]["auth_enabled"] = False
+    await web_api.web_service.web_db.update_security_settings(auth_enabled=True, require_webhook_auth=True)
+
+    page = await open_config_page(config_file, stored)
+
+    assert (page["web_interface"]["auth_enabled"], page["web_interface"]["require_webhook_auth"]) == (True, True)
+
+
+async def test_a_save_with_webhook_authentication_ticked_is_accepted_and_kept_out_of_the_file(config_file, tmp_path):
+    page = await open_config_page(config_file, stored_config(tmp_path))
+    page["web_interface"].update(auth_enabled=True, require_webhook_auth=True)
+
+    await web_api.update_full_config(config_data=page, current_user=None)
+
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "require_webhook_auth" not in saved["web_interface"]
 
 
 async def test_a_save_validates_the_configuration_with_the_environment_overrides(config_file, tmp_path, monkeypatch):

@@ -1747,11 +1747,18 @@ async def refresh_overview(current_user: Optional[Dict] = Depends(check_auth_req
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# web_interface fields that are the security settings: they live in the web database and change through
+# PUT /api/auth/settings, so the configuration page is shown them as they are and its saves leave them out
+SECURITY_SETTING_FIELDS = ("auth_enabled", "require_webhook_auth")
+
+
 @app.get("/api/config")
 async def get_config(current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Get current configuration"""
+    """The configuration with its secrets masked, and in web_interface the security settings in force"""
     logger.debug(f"Config requested by user: {current_user.get('username') if current_user else 'anonymous'}")
     config = await web_service.get_config(include_sensitive=False)
+    security = await web_service.web_db.get_security_settings()
+    config["web_interface"].update({field: security[field] for field in SECURITY_SETTING_FIELDS})
     logger.debug(f"Returning config with {len(config)} sections")
     return config
 
@@ -1830,6 +1837,11 @@ async def update_full_config(
 
             return result
         
+        sent_web_interface = config_data.get("web_interface")
+        if isinstance(sent_web_interface, dict):
+            for field in SECURITY_SETTING_FIELDS:
+                sent_web_interface.pop(field, None)
+
         # Merge the configurations
         merged_config = merge_configs(current_config, config_data)
         

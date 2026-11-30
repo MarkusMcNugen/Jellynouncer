@@ -1005,9 +1005,12 @@ class DiscordNotifier:
             await self._deliver(webhook_url, embed_data, entry.item.name)
 
     async def flush_all_batches(self) -> None:
-        """Sends every batch now, without waiting for its delay."""
+        """Sends every batch now, without waiting for its delay, and returns once every delay timer has ended."""
         for key in list(self._batches):
             await self._flush_batch(key)
+        timers = [timer for timer in self._batch_timers if timer is not asyncio.current_task()]
+        if timers:
+            await asyncio.wait(timers)
 
     def pending_batch_counts(self) -> Dict[str, int]:
         """Numbers of new and upgraded items waiting in batches."""

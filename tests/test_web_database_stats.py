@@ -3,7 +3,7 @@ import sqlite3
 
 
 def hour_rows(web_db):
-    with sqlite3.connect(web_db.db_path) as conn:
+    with web_db._connect() as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute("SELECT * FROM notification_stats")]
 

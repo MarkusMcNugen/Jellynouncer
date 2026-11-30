@@ -7,8 +7,9 @@ allowing webhook authentication to be checked without circular imports.
 
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Iterator, Optional
 import logging
 
 # Database path
@@ -24,7 +25,18 @@ class WebDatabaseManager:
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or WEB_DB_PATH
         self.initialized = False
-        
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """A connection to the web database that commits when the block succeeds, rolls back when it
+        raises, and is closed either way."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     async def initialize(self):
         """Initialize database and create tables if needed"""
         if self.initialized:
@@ -34,7 +46,7 @@ class WebDatabaseManager:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         
         # Create tables if they don't exist
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS security_settings (
                     id INTEGER PRIMARY KEY DEFAULT 1,
@@ -282,7 +294,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
             
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute("SELECT * FROM security_settings WHERE id = 1")
             settings = cursor.fetchone()
@@ -300,7 +312,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
             
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 UPDATE security_settings 
                 SET auth_enabled = ?, require_webhook_auth = ?, updated_at = CURRENT_TIMESTAMP 
@@ -321,7 +333,7 @@ class WebDatabaseManager:
         cutoff_time = datetime.now() - timedelta(hours=hours)
         cutoff_str = cutoff_time.strftime('%Y-%m-%d %H:00')
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             
             # Get hourly aggregated data with all new fields
@@ -570,7 +582,7 @@ class WebDatabaseManager:
                 updates["music"] = 1
         
         # Insert or update the hourly bucket
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             # Try to update existing record first
             cursor = conn.execute("""
                 UPDATE notification_stats
@@ -700,7 +712,7 @@ class WebDatabaseManager:
         api_key = f"wh_{secrets.token_urlsafe(32)}"
         key_hash = hashlib.sha256(api_key.encode()).hexdigest()
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute("""
                 INSERT INTO webhook_api_keys (name, key_hash, description, created_by)
                 VALUES (?, ?, ?, ?)
@@ -731,7 +743,7 @@ class WebDatabaseManager:
         # Hash the provided key
         key_hash = hashlib.sha256(api_key.encode()).hexdigest()
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             
             # Find matching active key
@@ -773,7 +785,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             
             cursor = conn.execute("""
@@ -803,7 +815,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute("""
                 UPDATE webhook_api_keys
                 SET active = 0,
@@ -825,7 +837,7 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute(
                 "INSERT INTO audit_log (user_id, action, details, ip_address) VALUES (?, ?, ?, ?)",
                 (user_id, action, details, ip)
@@ -835,38 +847,6 @@ class WebDatabaseManager:
         logger.info(f"Audit: User {user_id} from {ip} performed {action}: {details}")
     
     # ==================== Notification History ====================
-    
-    async def add_notification_history(
-        self, 
-        item_id: str, 
-        item_name: str, 
-        item_type: str,
-        event_type: str,
-        status: str,
-        discord_webhook: str = None,
-        error_message: str = None,
-        processing_time_ms: int = None,
-        metadata: Dict = None
-    ):
-        """Add a notification to the history"""
-        import json
-        
-        if not self.initialized:
-            await self.initialize()
-        
-        metadata_json = json.dumps(metadata) if metadata else None
-        
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("""
-                INSERT INTO notification_history (
-                    item_id, item_name, item_type, event_type, status,
-                    discord_webhook, error_message, processing_time_ms, metadata
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                item_id, item_name, item_type, event_type, status,
-                discord_webhook, error_message, processing_time_ms, metadata_json
-            ))
-            conn.commit()
     
     async def get_recent_notifications(self, limit: int = 20, hours: int = 4) -> list:
         """
@@ -879,10 +859,10 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        # Calculate cutoff time (default 4 hours)
-        cutoff_time = datetime.now() - timedelta(hours=hours)
+        # Calculate cutoff time (default 4 hours), as text in the layout history timestamps are stored in
+        cutoff_time = (datetime.now() - timedelta(hours=hours)).isoformat(" ")
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.row_factory = sqlite3.Row
             
             cursor = conn.execute("""
@@ -960,14 +940,14 @@ class WebDatabaseManager:
         
         metadata_json = json.dumps(metadata) if metadata else None
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute("""
                 INSERT INTO notification_history 
                 (item_id, item_name, item_type, event_type, discord_webhook, 
                  status, error_message, processing_time_ms, metadata, timestamp)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (item_id, item_name, item_type, event_type, discord_webhook,
-                  status, error_message, processing_time_ms, metadata_json, datetime.now()))
+                  status, error_message, processing_time_ms, metadata_json, datetime.now().isoformat(" ")))
             
             conn.commit()
         
@@ -977,24 +957,6 @@ class WebDatabaseManager:
         if status == "sent" and discord_webhook:
             await self._update_channel_routing_stats(discord_webhook, item_type)
     
-    async def update_notification_status(self, item_id: str, status: str, error_message: str = None):
-        """Update the status of a notification in history"""
-        from datetime import datetime
-        
-        if not self.initialized:
-            await self.initialize()
-        
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("""
-                UPDATE notification_history
-                SET status = ?, error_message = ?, sent_at = ?
-                WHERE item_id = ? AND sent_at IS NULL
-                ORDER BY timestamp DESC
-                LIMIT 1
-            """, (status, error_message, datetime.now() if status == 'sent' else None, item_id))
-            
-            conn.commit()
-    
     async def cleanup_old_notifications(self, days: int = 7):
         """Remove notification history older than specified days"""
         from datetime import datetime, timedelta
@@ -1002,9 +964,9 @@ class WebDatabaseManager:
         if not self.initialized:
             await self.initialize()
         
-        cutoff_time = datetime.now() - timedelta(days=days)
+        cutoff_time = (datetime.now() - timedelta(days=days)).isoformat(" ")
         
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             cursor = conn.execute("""
                 DELETE FROM notification_history
                 WHERE timestamp < ?

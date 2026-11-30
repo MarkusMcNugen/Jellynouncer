@@ -13,6 +13,15 @@ from jellynouncer.template_files import create_template_environment
 SHIPPED_TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 DEFAULT_URL = "https://discord.com/api/webhooks/1/default"
 MOVIES_URL = "https://discord.com/api/webhooks/2/movies"
+NOTIFIERS = []
+
+
+@pytest.fixture(autouse=True)
+async def flush_notifiers_after_each_test():
+    """Sends what a test left waiting, so no batch timer outlives the test's event loop."""
+    yield
+    while NOTIFIERS:
+        await NOTIFIERS.pop().flush_all_batches()
 
 
 def make_notifier(grouping=None, webhooks=None, templates_dir=SHIPPED_TEMPLATES, templates_config=None):
@@ -36,6 +45,7 @@ def make_notifier(grouping=None, webhooks=None, templates_dir=SHIPPED_TEMPLATES,
 
     notifier.thumbnail_manager.get_thumbnail_url = no_thumbnail
     notifier.send_webhook = record
+    NOTIFIERS.append(notifier)
     return notifier
 
 
@@ -107,6 +117,17 @@ async def test_new_and_upgraded_items_are_batched_separately():
     await notifier.flush_all_batches()
 
     assert sorted(titles(notifier)) == ["⬆️ 2 Items Upgraded in Jellyfin", "🆕 2 New Items Added to Jellyfin"]
+
+
+async def test_flushing_every_batch_leaves_no_delay_timer_running():
+    notifier = make_notifier(grouping={"mode": "type", "delay_minutes": 5, "max_items": 25})
+    for item in (movie("Heat"), episode("Pilot")):
+        await notifier.send_notification(item, "new_item")
+    timers = set(notifier._batch_timers)
+
+    await notifier.flush_all_batches()
+
+    assert len(timers) == 2 and all(timer.done() for timer in timers)
 
 
 async def test_a_batch_is_sent_when_its_delay_ends():

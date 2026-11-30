@@ -80,15 +80,11 @@ RUN mkdir -p \
     && chmod +x /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /app/main.py
 
-# Set environment variables
+# Set environment variables. PORT, LOG_LEVEL and JELLYNOUNCER_RUN_MODE are not set here: as environment variables
+# they override config.json's server settings, which a container should only do when it is given them.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HOST=0.0.0.0 \
-    PORT=1984 \
-    WEB_PORT=1985 \
     TERM=xterm-256color \
-    LOG_LEVEL=INFO \
-    JELLYNOUNCER_RUN_MODE=all \
     PATH="/app:${PATH}"
 
 # Expose ports
@@ -100,10 +96,13 @@ EXPOSE 1984 1985 9000
 # Volume mounts for persistent data
 VOLUME ["/app/config", "/app/data", "/app/logs", "/app/templates"]
 
-# Health check for both services
+# Health check for the services JELLYNOUNCER_RUN_MODE runs; the web interface answers over HTTP, or over HTTPS
+# once HTTPS is configured
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-    CMD curl -f http://localhost:${PORT:-1984}/health && \
-        curl -f http://localhost:${WEB_PORT:-1985}/api/health || exit 1
+    CMD mode="${JELLYNOUNCER_RUN_MODE:-all}"; \
+        { [ "$mode" = web ] || curl -fs "http://localhost:${PORT:-1984}/health" > /dev/null; } && \
+        { [ "$mode" = webhook ] || curl -fs "http://localhost:${WEB_PORT:-1985}/api/health" > /dev/null || \
+          curl -fsk "https://localhost:${SSL_PORT:-9000}/api/health" > /dev/null; } || exit 1
 
 # Set the entrypoint
 ENTRYPOINT ["docker-entrypoint.sh"]

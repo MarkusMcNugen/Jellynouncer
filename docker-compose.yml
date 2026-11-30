@@ -38,8 +38,9 @@ services:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - TZ=${TZ:-UTC}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DEBUG=${DEBUG:-false}
+      # LOG_LEVEL and JELLYNOUNCER_RUN_MODE (all, webhook or web) override config.json's server settings when
+      # added here; the image's health check follows JELLYNOUNCER_RUN_MODE
       
       # === Jellyfin Configuration (Required) ===
       - JELLYFIN_SERVER_URL=${JELLYFIN_SERVER_URL}
@@ -61,20 +62,12 @@ services:
       
       # === Web Interface Configuration ===
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}  # Auto-generated if not provided
-      - JELLYNOUNCER_RUN_MODE=${JELLYNOUNCER_RUN_MODE:-all}  # all, webhook, web
       
       # === Development Options ===
       - JELLYNOUNCER_DEV_MODE=${JELLYNOUNCER_DEV_MODE:-false}
     
-    # Health check for both services
-    healthcheck:
-      test: |
-        curl -f http://localhost:1984/health && curl -f http://localhost:1985/api/health || exit 1
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
-    
+    # The image's health check applies: it checks the services the run mode starts, over HTTPS once it is set up
+
     # Logging configuration
     logging:
       driver: "json-file"

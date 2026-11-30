@@ -78,6 +78,7 @@ async def service(database, web_db):
     svc.jellyfin = FakeJellyfin()
     svc.discord = FakeDiscord()
     svc.change_detector = ChangeDetector(svc.config.notifications)
+    svc.initial_sync_complete = True
     yield svc
     svc.shutdown_event.set()
     if svc.deletion_cleanup_task:

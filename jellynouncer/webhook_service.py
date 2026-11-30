@@ -162,6 +162,7 @@ class WebhookService:
         self.sync_in_progress = False  # Are we currently syncing the library?
         self.is_background_sync = False  # Is the sync running in the background?
         self.initial_sync_complete = False  # Have we done our first sync?
+        self.manual_sync_task: Optional[asyncio.Task] = None  # A sync started through /sync
         self.shutdown_event = asyncio.Event()  # Graceful shutdown coordination
 
         # Record service startup time for uptime tracking
@@ -333,8 +334,8 @@ class WebhookService:
                 self.logger.info("Service will continue without statistics tracking")
                 self.web_db = None
 
-            # Step 8: Perform initial library sync if needed
-            await self._check_initial_sync()
+            # Step 8: the initial library sync, when one is needed, runs first in background_tasks, so webhooks are
+            # served while it runs
 
             # Step 9: Log successful initialization
             self.logger.info("=" * 60)
@@ -634,6 +635,19 @@ class WebhookService:
                         "message": "Metadata updated, no notification sent",
                         "processing_time": round(time.time() - start_time, 3)
                     }
+            elif not self.initial_sync_complete:
+                # Until the initial sync has run, an item missing from the database is not evidence that it is new
+                await self.db.save_item(DatabaseItem.from_media_item(media_item))
+                if self.web_db:
+                    await self.web_db.record_webhook_event("webhook_processed", media_item.item_type)
+                return {
+                    "status": "success",
+                    "action": "stored_during_initial_sync",
+                    "item_id": media_item.item_id,
+                    "item_name": media_item.name,
+                    "message": "Stored without a notification while the initial library sync runs",
+                    "processing_time": round(time.time() - start_time, 3)
+                }
             else:
                 # This is a new item
                 self.logger.info(f"New item detected: {media_item.name} ({media_item.item_type})")
@@ -709,35 +723,10 @@ class WebhookService:
 
     async def trigger_manual_sync(self) -> Dict[str, Any]:
         """
-        Trigger a manual library synchronization with Jellyfin.
-
-        This method allows administrators to manually start a library sync
-        without waiting for the scheduled background sync. It's useful when
-        you know items have been added to Jellyfin but want immediate processing.
-
-        **Manual vs Background Sync:**
-            Manual syncs take priority over background syncs and provide immediate
-            feedback about the sync status. They're designed for on-demand use
-            when administrators need immediate results.
-
-        Returns:
-            Dict[str, Any]: Sync initiation status and result information
-
-        Example:
-            ```python
-            result = await webhook_service.trigger_manual_sync()
-            if result["status"] == "success":
-                logger.info(f"Sync completed: {result['items_processed']} items")
-            else:
-                logger.warning(f"Sync issue: {result['message']}")
-            ```
-
-        Note:
-            Multiple sync requests are queued to prevent resource conflicts.
-            If a sync is already running, this method returns immediately
-            with a warning status.
+        Starts a library sync in the background and returns at once; a full sync takes minutes on a large library.
+        Returns status "success" when the sync starts, or "warning" when one is already running.
         """
-        if self.sync_in_progress:
+        if self.sync_in_progress or (self.manual_sync_task and not self.manual_sync_task.done()):
             self.logger.warning("Manual sync requested but sync already in progress")
             return {
                 "status": "warning",
@@ -745,20 +734,13 @@ class WebhookService:
                 "sync_in_progress": True
             }
 
-        try:
-            self.logger.info("Manual library sync triggered by administrator")
-            result = await self.sync_jellyfin_library(background=False)
+        self.logger.info("Manual library sync triggered by administrator")
+        self.manual_sync_task = asyncio.create_task(self._run_manual_sync())
+        return {"status": "success", "message": "Library sync started", "sync_in_progress": True}
 
-            self.logger.info(f"Manual sync completed with status: {result.get('status', 'unknown')}")
-            return result
-
-        except Exception as e:
-            self.logger.error(f"Manual sync failed: {e}")
-            return {
-                "status": "error",
-                "message": str(e),
-                "sync_in_progress": False
-            }
+    async def _run_manual_sync(self) -> None:
+        result = await self.sync_jellyfin_library(background=False)
+        self.logger.info(f"Manual sync completed with status: {result.get('status', 'unknown')}")
 
     async def health_check(self) -> Dict[str, Any]:
         """
@@ -1090,6 +1072,7 @@ class WebhookService:
             tasks from crashing the main service.
         """
         self.logger.info("Starting background maintenance tasks")
+        await self._check_initial_sync()
 
         while not self.shutdown_event.is_set():
             try:
@@ -1640,19 +1623,15 @@ class WebhookService:
                     sync_state['fatal_error'] = str(e)
                     sync_state['consumer_done'] = True
             
-            # Run producer and consumer concurrently
+            # The consumer ends at the producer's end marker or when it stops the sync early. A producer still running
+            # then, fetching or waiting on the full queue, is cancelled: nothing will read its batches.
             producer_task = asyncio.create_task(producer())
             consumer_task = asyncio.create_task(consumer())
-            
             try:
-                # Wait for both tasks to complete
-                await asyncio.gather(producer_task, consumer_task)
-            except Exception as e:
-                self.logger.error(f"Sync tasks failed: {e}")
-                sync_state['fatal_error'] = str(e)
-                # Cancel any running tasks
+                await consumer_task
+            finally:
                 producer_task.cancel()
-                consumer_task.cancel()
+                await asyncio.gather(producer_task, return_exceptions=True)
             
             # Update last sync time in database
             try:
@@ -1738,36 +1717,19 @@ class WebhookService:
             self.sync_in_progress = False
             self.is_background_sync = False
 
+    def _initial_sync_marker(self) -> Path:
+        """The file whose presence records that the initial library sync has run, in the configured data
+        directory."""
+        return Path(self.config.server.data_dir) / "init_complete"
+
     async def _check_initial_sync(self) -> None:
         """
-        Check if initial sync is needed and perform it.
-
-        This private method determines whether the service needs to perform
-        an initial library sync. It's called during service initialization
-        to ensure the database is populated with existing library content.
-
-        **Initial Sync Logic:**
-            The service creates a marker file after successful initial sync.
-            If this marker doesn't exist, we perform initial sync to populate
-            the database with existing Jellyfin library content.
-
-        **Why Initial Sync Matters:**
-            Without initial sync, all existing library items would be treated
-            as "new" when webhooks are received, resulting in duplicate
-            notifications for content that already existed.
-
-        Note:
-            This method runs a complete library sync and blocks webhook processing
-            until it completes. It's only used on the very first service startup
-            to populate the database with existing library content.
-
-        **Why Block During Initial Sync?**
-            We need a complete picture of the library before processing webhooks,
-            otherwise we might treat existing items as "new" items.
+        Runs the initial library sync unless its marker says it has run. Until it has, the database does not hold
+        the library, so an update webhook for an item it lacks stores the item without announcing it as new.
         """
         try:
             # Check for completion marker
-            init_complete_path = Path("/app/data/init_complete")
+            init_complete_path = self._initial_sync_marker()
 
             if not init_complete_path.exists():
                 self.logger.info("No initial sync marker found - performing initial library sync")
@@ -1780,24 +1742,15 @@ class WebhookService:
             self.logger.error(f"Error checking initial sync status: {e}")
 
     async def _perform_initial_sync(self) -> None:
-        """
-        Perform initial library synchronization.
-
-        This private method runs a complete library sync and blocks webhook processing
-        until it completes. It's only used on the very first service startup
-        to populate the database with existing library content.
-
-        **Why Block During Initial Sync?**
-            We need a complete picture of the library before processing webhooks,
-            otherwise we might treat existing items as "new" items.
-        """
+        """Runs the initial library sync and writes its marker once the sync has run through."""
         try:
             self.logger.info("Starting initial Jellyfin library sync...")
             result = await self.sync_jellyfin_library()
 
-            # Create completion marker only if sync was successful
-            if result.get("status") == "success":
-                init_complete_path = Path("/app/data/init_complete")
+            # The library is in the database once the sync has run through, even with some items that failed; a sync
+            # that saved fewer than half the items runs again at the next start
+            if result.get("status") in ("success", "partial"):
+                init_complete_path = self._initial_sync_marker()
                 try:
                     init_complete_path.touch(exist_ok=True)
                     self.logger.info("Initial sync completed successfully - created completion marker")

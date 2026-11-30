@@ -1,0 +1,76 @@
+"""Shared fixtures: real SQLite databases in a temporary directory, and a WebhookService whose Jellyfin
+and Discord clients are replaced by in-memory stand-ins."""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from jellynouncer.change_detector import ChangeDetector  # noqa: E402
+from jellynouncer.config_models import DatabaseConfig, NotificationsConfig  # noqa: E402
+from jellynouncer.database_manager import DatabaseManager  # noqa: E402
+from jellynouncer.web_database import WebDatabaseManager  # noqa: E402
+from jellynouncer.webhook_service import WebhookService  # noqa: E402
+
+
+class FakeJellyfin:
+    """Answers get_item and convert_to_media_item from MediaItems registered with add()."""
+
+    def __init__(self):
+        self.items = {}
+
+    def add(self, media_item):
+        self.items[media_item.item_id] = media_item
+
+    async def get_item(self, item_id):
+        return {"Id": item_id} if item_id in self.items else None
+
+    async def convert_to_media_item(self, item_data):
+        return self.items[item_data["Id"]]
+
+    async def enrich_media_item_for_notification(self, media_item, item_data, retry_on_failure=True):
+        return media_item
+
+
+class FakeDiscord:
+    """Records each notification as (action, item name, changes) instead of sending it."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_notification(self, item, action, changes=None, metadata=None):
+        self.sent.append((action, item.name, changes))
+        return {"success": True, "webhook_url": None}
+
+
+@pytest.fixture
+async def database(tmp_path):
+    db = DatabaseManager(DatabaseConfig(path=str(tmp_path / "jellynouncer.db")))
+    await db.initialize()
+    return db
+
+
+@pytest.fixture
+async def web_db(tmp_path):
+    web = WebDatabaseManager(tmp_path / "web_interface.db")
+    await web.initialize()
+    return web
+
+
+@pytest.fixture
+async def service(database, web_db):
+    svc = WebhookService()
+    svc.config = SimpleNamespace(notifications=NotificationsConfig())
+    svc.db = database
+    svc.web_db = web_db
+    svc.jellyfin = FakeJellyfin()
+    svc.discord = FakeDiscord()
+    svc.change_detector = ChangeDetector(svc.config.notifications)
+    yield svc
+    svc.shutdown_event.set()
+    if svc.deletion_cleanup_task:
+        svc.deletion_cleanup_task.cancel()

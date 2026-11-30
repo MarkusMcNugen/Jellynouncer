@@ -6,7 +6,6 @@ CLAUDE.md
 /.claude/settings.local.json
 /__pycache__
 /.claude
-*.py
 
 # Python cache in module directory
 jellynouncer/__pycache__/
@@ -28,7 +27,6 @@ node_modules/
 /playwright-report/
 /blob-report/
 /playwright/.cache/
-/tests
 /tests-examples
 /test-web-content.js
 /tests/example.spec.js

@@ -1,0 +1,69 @@
+# Changelog
+
+What changed in each Jellynouncer release.
+
+## Unreleased
+
+### Upgrading
+
+- The webhook service's `/sync`, `/stats` and `/validate-templates` now need a webhook API key, sent as `Authorization: ApiKey <key>`. Create one under Configuration → Web Interface.
+- With webhook authentication on, Jellyfin's webhooks must send a webhook API key; sign-in tokens are no longer accepted there.
+- Subtitle changes are no longer announced by default. An existing `config.json` keeps its setting until it is changed under Configuration → Notifications.
+- Passwords are stored in a new form. Each existing account's password is converted at its next sign-in, with nothing to do.
+- Client addresses behind a reverse proxy are read from `X-Forwarded-For` only when the proxy's address is in `FORWARDED_ALLOW_IPS`, which defaults to loopback and the private networks.
+- Statistics recorded before this release counted some events several times and left others out. Hours recorded after the upgrade are counted correctly, and the earlier hours leave the dashboard's 24-hour view within a day.
+
+### Security
+
+- Notification templates render in a sandbox. A template edited in the web interface could run code in the container.
+- The log viewer reads only log files from the log directory. A file name such as `../config/config.json` could read any file in the container, every API key included.
+- The web API refuses requests when it cannot read its security settings, where it used to answer them without checking sign-in.
+- Webhook API keys can be managed without signing in only while no user account exists.
+- Sign-in tokens could be forged: the webhook service checked them against a published default secret, and the bundled compose file left the secret empty. Both services now use one secret, `JWT_SECRET_KEY` when it is set and otherwise one generated once and kept in `/app/data`, so a restart no longer signs everyone out.
+- Refresh tokens work once and are stored hashed, and passwords and refresh tokens travel in request bodies instead of URLs.
+- Passwords are hashed so that every character counts; only the first 72 bytes counted before.
+- The web interface hides every secret in the configuration, and saving the configuration page unchanged no longer replaces stored API keys with the placeholder text.
+- API keys, Discord webhook URLs, passwords and tokens are kept out of the logs: out of request logging, which now records header and parameter names only, out of the browser's log reports, out of Discord delivery messages, and out of the container's startup output with `DEBUG=true`.
+- Notification history records the name of the webhook a notification went to instead of its URL, and URLs stored before are removed.
+- A browser log report can no longer add lines that read as the server's own.
+- The Discord test posts only to Discord webhook URLs, and the Jellyfin test sends the stored API key only to the stored server.
+- With webhook authentication on, the webhook endpoint accepts only webhook API keys.
+- Responses carry a stricter Content-Security-Policy, HSTS for the host alone, and `X-XSS-Protection: 0`.
+- Routes that skipped sign-in are gone: the SSL settings, CSR, certificate upload and test routes that were registered at startup without authentication.
+
+### Fixed
+
+- Every webhook was answered with an error and nothing was announced.
+- Items already in the database were treated as new, so upgrade detection and rename filtering never ran, and webhooks for stored items and every deletion failed.
+- Nine of the fourteen shipped templates, the upgrade template among them, could not produce a notification. A quote, backslash or line break in a title broke the message, and values came out HTML-escaped.
+- Notification grouping did nothing. Each webhook's grouping mode (by event, by content type, or both) now collects its new and upgraded items and sends them together when the delay after the first one ends or the item limit is reached.
+- Deletions are sent with the deleted-item template.
+- Discord webhook URLs from the Canary and PTB clients, older `discordapp.com` URLs and versioned API paths are accepted.
+- Templates you never edited are brought up to date at startup, and template edits take effect without a restart.
+- Backups, restores and backup settings work. Only the backup list and status did before.
+- The raw log view applies its search, level and component filters together.
+- Notification times are stored in UTC and show correctly in a browser in another time zone.
+- Dashboard statistics are counted once per event, in one row per hour, and a statistics write that fails no longer fails the webhook.
+- The web interface serves HTTPS when it is configured; it used to move to its HTTPS port and serve plain HTTP there. The `ssl` settings apply when enabled, otherwise the `web_interface.ssl_*` ones, from the next restart, and generating a certificate signing request works.
+- Library syncs no longer hang, no longer hold webhooks back while they run, and write only the items that changed. `/sync` starts a sync and returns at once.
+- The notice that Jellyfin is back says how long it was down.
+- A deletion pairs with an addition of the same episode of the same series, not with any item of the same name, and a replaced file is announced as an upgrade.
+- A notification Discord rate-limits, a Jellyfin status notice included, is queued and sent when Discord allows instead of being dropped. A notification waiting for its retry no longer holds up the rest of the queue, and one Discord refuses for good is dropped at once instead of retried.
+- Only real upgrades are announced. A file that comes back at a lower resolution, with fewer audio channels or without HDR is stored without a notification, and other downgrades are left out of an upgrade's list of changes.
+- The log keeps tracebacks, labels times with the right time zone, rotates once instead of once per process, and is written to `LOG_DIR` by every process.
+- One Jellyfin statistics snapshot is kept instead of one every five minutes.
+- A webhook body that cannot be read is answered with 400 instead of 500.
+- A stop signal is no longer reported as a crash.
+- The overview reports real uptime, and its refreshes no longer block the page or pile up.
+- Background tasks stop at shutdown, and deletions still waiting for a matching addition are logged.
+- Requests to Jellyfin, OMDb and TMDb no longer stall webhooks and the web interface while they wait.
+- Webhooks other than Item Added and Item Deleted, such as playback events, are ignored. Each one used to cost a Jellyfin request and a database write, and could announce an item as new.
+- Setting `PORT` with the bundled `docker-compose.yml` no longer leaves the webhook service unreachable.
+- `LICENSE` holds the MIT license text.
+
+### Removed
+
+- `/docs` and `/redoc` on the web interface, which the Content-Security-Policy would block.
+- `/webhook/debug` on the webhook service.
+- `/api/notifications/history`, a copy of `/api/notifications`.
+- The availability percentage on the overview, which no measurement supported.

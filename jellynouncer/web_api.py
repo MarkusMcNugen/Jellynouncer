@@ -48,7 +48,6 @@ import uvicorn
 from pydantic import BaseModel, Field, field_validator, ValidationError
 import aiohttp
 import jwt
-from passlib.context import CryptContext
 
 # Add early debug logging before any imports
 print(f"[WEB_API MODULE] Starting web_api.py import (Python {sys.version})", flush=True)
@@ -216,9 +215,6 @@ def resolve_log_file(name: str) -> Path:
         if candidate.is_file():
             return candidate
     raise ValueError(f"Log file {name} not found")
-
-# Password hashing
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # JWT token handler - auto_error=False to allow optional authentication
 security = HTTPBearer(auto_error=False)

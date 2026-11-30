@@ -5,7 +5,9 @@ This module provides database access for both web_api and webhook_api,
 allowing webhook authentication to be checked without circular imports.
 """
 
+import base64
 import hashlib
+import hmac
 import os
 import re
 import sqlite3
@@ -15,6 +17,8 @@ from pathlib import Path
 from typing import Dict, Any, Iterator, Optional
 import logging
 
+import bcrypt
+
 # Database path
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 WEB_DB_PATH = DATA_DIR / "web_interface.db"
@@ -23,6 +27,16 @@ logger = logging.getLogger(__name__)
 
 # What the sessions table stores in place of a refresh token: its SHA-256 hex digest
 TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+# Prefix of a password hash in the current scheme. A stored hash without it is bcrypt over the password followed by
+# the account's salt, of which bcrypt read only the first 72 bytes; signing in replaces it.
+PASSWORD_SCHEME = "hmac-sha256-bcrypt$"
+
+
+def keyed_password_digest(password: str, salt: str) -> bytes:
+    """What bcrypt hashes for a password: the base64 HMAC-SHA256 of the password keyed by the account's salt. It is
+    44 bytes, within the 72 bcrypt reads, so every character of a password of any length counts."""
+    return base64.b64encode(hmac.new(salt.encode("utf-8"), password.encode("utf-8"), hashlib.sha256).digest())
 
 # notification_stats holds one row per UTC hour, keyed by the hour formatted this way
 HOUR_BUCKET = "%Y-%m-%d %H:00"
@@ -916,18 +930,17 @@ class WebDatabaseManager:
     
     @staticmethod
     def _hash_password_with_salt(password: str, salt: str) -> str:
-        """Hash password with salt using bcrypt"""
-        import bcrypt
-        # Combine password and salt, then hash with bcrypt
-        salted_password = f"{password}{salt}".encode('utf-8')
-        return bcrypt.hashpw(salted_password, bcrypt.gensalt()).decode('utf-8')
-    
+        """A password hash in the current scheme: PASSWORD_SCHEME, then bcrypt over keyed_password_digest."""
+        return PASSWORD_SCHEME + bcrypt.hashpw(keyed_password_digest(password, salt), bcrypt.gensalt()).decode("ascii")
+
     @staticmethod
     def _verify_password_with_salt(password: str, salt: str, password_hash: str) -> bool:
-        """Verify password against hash with salt"""
-        import bcrypt
-        salted_password = f"{password}{salt}".encode('utf-8')
-        return bcrypt.checkpw(salted_password, password_hash.encode('utf-8'))
+        """Checks a password against a hash of either scheme. An earlier-scheme hash is checked against the first 72
+        bytes of the password followed by the salt, which is all bcrypt read when it made the hash."""
+        if password_hash.startswith(PASSWORD_SCHEME):
+            return bcrypt.checkpw(keyed_password_digest(password, salt),
+                                  password_hash[len(PASSWORD_SCHEME):].encode("ascii"))
+        return bcrypt.checkpw(f"{password}{salt}".encode("utf-8")[:72], password_hash.encode("utf-8"))
     
     async def create_user(self, username: str, password: str, email: Optional[str] = None, is_admin: bool = False) -> int:
         """Create a new user with salt and hash"""
@@ -958,11 +971,15 @@ class WebDatabaseManager:
             user = await cursor.fetchone()
             
             if user and self._verify_password_with_salt(password, user["salt"], user["password_hash"]):
-                # Update last login
-                await db.execute(
-                    "UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?",
-                    (user["id"],)
-                )
+                if user["password_hash"].startswith(PASSWORD_SCHEME):
+                    await db.execute("UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?", (user["id"],))
+                else:
+                    # The password is known here, so an earlier-scheme hash is replaced by a current one
+                    salt = self._generate_salt()
+                    await db.execute(
+                        "UPDATE users SET last_login = CURRENT_TIMESTAMP, password_hash = ?, salt = ? WHERE id = ?",
+                        (self._hash_password_with_salt(password, salt), salt, user["id"])
+                    )
                 await db.commit()
                 return dict(user)
             

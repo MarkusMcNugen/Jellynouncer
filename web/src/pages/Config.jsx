@@ -378,9 +378,12 @@ const Config = () => {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       
-      // Update config with the uploaded file path
+      // Update config with the uploaded file path; a certificate also selects the stored key it was issued for
       if (type === 'cert') {
         handleInputChange('web_interface', 'ssl_cert_path', response.data.path);
+        if (response.data.key_path) {
+          handleInputChange('web_interface', 'ssl_key_path', response.data.key_path);
+        }
       } else {
         handleInputChange('web_interface', 'ssl_key_path', response.data.path);
       }

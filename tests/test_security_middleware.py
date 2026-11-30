@@ -3,7 +3,6 @@ from trusted proxies only; both services start uvicorn with those proxies; and t
 its HSTS and Content-Security-Policy."""
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, Request
@@ -112,17 +111,13 @@ def test_forwarded_allow_ips_replaces_the_default_proxies(monkeypatch):
 
 
 def test_both_services_start_uvicorn_with_the_trusted_proxies(monkeypatch):
-    def without_ssl(coroutine):
-        coroutine.close()
-        return {"port": 1985}
-
     runs = []
     monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
     monkeypatch.delenv("JELLYNOUNCER_SUBPROCESS", raising=False)
     monkeypatch.setattr("uvicorn.run", lambda app, **options: runs.append((app, options)))
     monkeypatch.setattr("jellynouncer.utils.setup_logging", lambda *args: None)
     monkeypatch.setattr("jellynouncer.utils.setup_web_logging", lambda *args: None)
-    monkeypatch.setattr(main, "asyncio", SimpleNamespace(run=without_ssl))
+    monkeypatch.setattr(web_api, "listener_settings", lambda: {"port": 1985})
 
     launcher = main.ServiceLauncher()
     launcher.start_webhook_service()

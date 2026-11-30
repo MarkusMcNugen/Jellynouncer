@@ -48,6 +48,8 @@ import uvicorn
 from pydantic import BaseModel, Field, field_validator, ValidationError
 import aiohttp
 import jwt
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 # Add early debug logging before any imports
 print(f"[WEB_API MODULE] Starting web_api.py import (Python {sys.version})", flush=True)
@@ -137,7 +139,7 @@ except ImportError as e:
 
 print("[WEB_API MODULE] Importing ssl_manager...", flush=True)
 try:
-    from jellynouncer.ssl_manager import SSLManager
+    from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
     print("[WEB_API MODULE] ssl_manager imported successfully", flush=True)
 except Exception as e:
     print(f"[WEB_API MODULE] ERROR importing ssl_manager: {e}", flush=True)
@@ -650,12 +652,9 @@ class WebInterfaceService:
             self.config = config_validator.load_and_validate_config()
             self.logger.debug(f"Configuration loaded successfully from {config_validator.config_path if hasattr(config_validator, 'config_path') else 'default path'}")
             
-            # Initialize SSL manager with config
-            self.logger.debug("Initializing SSL manager with config...")
-            ssl_config_obj = self.config.ssl if hasattr(self.config, 'ssl') else None
-            self.ssl_manager = SSLManager(ssl_config=ssl_config_obj, db_path=WEB_DB_PATH)
+            # Signing requests keep their keys beside the other SSL files in the data directory
+            self.ssl_manager = SSLManager(WEB_DB_PATH, cert_dir=Path(self.config.server.data_dir) / "ssl")
             await self.ssl_manager.initialize()
-            self.logger.debug("SSL manager initialized successfully")
             
             # Initialize backup manager with config
             self.logger.debug("Initializing backup manager...")
@@ -1342,16 +1341,7 @@ async def lifespan(app_instance: FastAPI):
         logger.error(f"Failed to initialize web service: {str(e)}", exc_info=True)
         raise
     
-    # Check SSL configuration
-    try:
-        ssl_settings = await web_service.ssl_manager.get_ssl_settings()
-        if ssl_settings.get("ssl_enabled"):
-            logger.info(f"SSL enabled on port {ssl_settings.get('port', 9000)}")
-        else:
-            logger.info("Web interface ready on port 1985 (HTTP)")
-    except Exception as e:
-        logger.warning(f"Could not check SSL settings: {str(e)}")
-        logger.info("Web interface ready (SSL status unknown)")
+    logger.info("Web interface ready")
     
     # Start background task for cleaning up old notification history
     cleanup_task = None
@@ -2552,40 +2542,43 @@ async def upload_ssl_file(
     type: str = Form(...),
     current_user: Optional[Dict] = Depends(check_auth_required)
 ):
-    """Upload SSL certificate or key file"""
+    """
+    Saves an uploaded PEM certificate ("cert") or unencrypted PEM private key ("key") in the data directory's ssl
+    folder and points web_interface.ssl_cert_path or ssl_key_path at it. A certificate also moves ssl_key_path to
+    the stored key it was issued for (the configured key, a signing request's key or the self-signed key); the
+    response's key_path names that key, or is null when none matches.
+    """
+    if type not in ("cert", "key"):
+        raise HTTPException(status_code=400, detail="type must be cert or key")
+    content = await file.read()
     try:
-        from pathlib import Path
-        
-        # Validate file type
-        if type not in ["cert", "key"]:
-            raise HTTPException(status_code=400, detail="Invalid file type")
-        
-        # Create SSL directory if it doesn't exist
-        ssl_dir = Path(web_service.config.server.data_dir) / "ssl"
-        ssl_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Determine file extension
-        file_ext = ".crt" if type == "cert" else ".key"
-        file_path = ssl_dir / f"{type}{file_ext}"
-        
-        # Save the file
-        content = await file.read()
-        with open(file_path, "wb") as f:
-            f.write(content)
-        
-        # Update configuration
         if type == "cert":
-            await web_service.update_config("web_interface", "ssl_cert_path", str(file_path))
+            x509.load_pem_x509_certificate(content)
         else:
-            await web_service.update_config("web_interface", "ssl_key_path", str(file_path))
-        
-        logger.info(f"SSL {type} file uploaded to {file_path}")
-        
+            serialization.load_pem_private_key(content, password=None)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="The certificate must be a PEM certificate" if type == "cert"
+                            else "The key must be an unencrypted PEM private key")
+
+    ssl_dir = Path(web_service.config.server.data_dir) / "ssl"
+    ssl_dir.mkdir(parents=True, exist_ok=True)
+    if type == "key":
+        file_path = ssl_dir / "key.key"
+        write_private(file_path, content)
+        await web_service.update_config("web_interface", "ssl_key_path", str(file_path))
+        logger.info(f"SSL key uploaded to {file_path}")
         return {"status": "success", "path": str(file_path)}
-        
-    except Exception as e:
-        logger.error(f"Failed to upload SSL file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+
+    file_path = ssl_dir / "cert.crt"
+    file_path.write_bytes(content)
+    await web_service.update_config("web_interface", "ssl_cert_path", str(file_path))
+    candidates = [web_service.config.web_interface.ssl_key_path, *await web_service.ssl_manager.csr_key_paths(),
+                  str(ssl_dir / "self_signed.key")]
+    key_path = key_for_certificate(content, [candidate for candidate in candidates if candidate])
+    if key_path:
+        await web_service.update_config("web_interface", "ssl_key_path", key_path)
+    logger.info(f"SSL certificate uploaded to {file_path}; its key: {key_path or 'not among the stored keys'}")
+    return {"status": "success", "path": str(file_path), "key_path": key_path}
 
 
 @app.post("/api/ssl/generate-csr")
@@ -2621,8 +2614,8 @@ async def generate_csr_endpoint(
         
         return {
             "status": "success",
-            "csr": result["csr"],
-            "private_key_path": result["private_key_path"]
+            "csr": result["csr_content"],
+            "private_key_path": result["key_path"]
         }
         
     except Exception as e:
@@ -2690,13 +2683,12 @@ async def generate_self_signed_cert(
         with open(cert_path, "wb") as f:
             f.write(cert.public_bytes(serialization.Encoding.PEM))
         
-        # Write private key
-        with open(key_path, "wb") as f:
-            f.write(private_key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption()
-            ))
+        # Write private key, readable only by its owner
+        write_private(key_path, private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption()
+        ))
         
         # Update configuration
         await web_service.update_config("web_interface", "ssl_cert_path", str(cert_path))
@@ -3017,40 +3009,23 @@ else:
 
 # ==================== Main Entry Point ====================
 
-async def get_ssl_config():
-    """Get SSL configuration for server startup"""
-    ssl_manager = SSLManager(WEB_DB_PATH)
-    await ssl_manager.initialize()
-    settings = await ssl_manager.get_ssl_settings()
-    
-    if settings.get("ssl_enabled"):
-        context = ssl_manager.create_ssl_context(settings)
-        if context:
-            return {
-                "ssl_keyfile": None,  # Handled by context
-                "ssl_certfile": None,  # Handled by context
-                "ssl_context": context,
-                "port": settings.get("port", 9000)
-            }
-    
-    return {"port": 1985}
+def listener_settings() -> Dict[str, Any]:
+    """The uvicorn.run arguments for the web interface's port and HTTPS, from config.json. When the configuration
+    cannot be loaded the web interface listens over HTTP on its default port, so it stays reachable to correct it."""
+    try:
+        config = ConfigurationValidator().load_and_validate_config()
+    except SystemExit:
+        logger.error("The configuration could not be loaded; the web interface listens over HTTP on port 1985")
+        return {"port": 1985}
+    return web_listener(config)
 
 
 if __name__ == "__main__":
-    import asyncio
-    
-    # Get SSL configuration
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    ssl_config = loop.run_until_complete(get_ssl_config())
-    
-    # Run the web interface server
+    listener = listener_settings()
     uvicorn.run(
         "jellynouncer.web_api:app",
         host="0.0.0.0",
-        port=ssl_config.get("port", 1985),
-        ssl_keyfile=ssl_config.get("ssl_keyfile"),
-        ssl_certfile=ssl_config.get("ssl_certfile"),
-        reload=os.environ.get("JELLYNOUNCER_DEV_MODE") == "true" and not ssl_config.get("ssl_context"),
+        reload=os.environ.get("JELLYNOUNCER_DEV_MODE") == "true" and "ssl_certfile" not in listener,
+        **listener,
         **proxy_settings()
     )

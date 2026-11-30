@@ -1,19 +1,11 @@
 #!/usr/bin/env python3
 """
-SSL/TLS Certificate Management Module for Jellynouncer
+SSL/TLS for the Jellynouncer web interface: the port and certificate files uvicorn serves it with, certificate
+signing requests, and finding the private key an uploaded certificate was issued for.
 
-This module provides comprehensive SSL/TLS certificate management including:
-- Support for PFX/PKCS12 and PEM certificate formats
-- Certificate validation and information extraction
-- CSR (Certificate Signing Request) generation
-- Private key generation and management
-- Certificate chain validation
-
-Security Features:
-    - Secure key generation with configurable key sizes
-    - Certificate validation before use
-    - Safe storage of certificate configurations
-    - Support for password-protected PFX files
+The web interface serves HTTPS when config.json enables the ssl section (a PEM pair with an optional chain, or a
+PFX bundle) or, when that is off, web_interface.ssl_enabled with its PEM certificate and key paths, which the
+web interface's SSL settings write.
 
 Author: Mark Newton
 Project: Jellynouncer
@@ -21,69 +13,131 @@ Version: 1.0.0
 License: MIT
 """
 
+import ipaddress
 import os
 import ssl
-import socket
-import secrets
-from pathlib import Path
+import tempfile
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, List
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import aiosqlite
 from cryptography import x509
-from cryptography.x509.oid import NameOID, ExtensionOID
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.serialization import pkcs12
-import aiosqlite
+from cryptography.x509.oid import NameOID
 
+from .config_models import AppConfig
 from .utils import get_logger
+
+logger = get_logger("ssl_manager")
+
+# TLS 1.2 cipher suites the web interface offers; TLS 1.3 uses OpenSSL's suites
+TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!MD5:!DSS"
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """Writes a file that only its owner can read, as a private key needs."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+
+
+def certificate_files(cert_type: str, cert_path: Optional[str], key_path: Optional[str],
+                      chain_path: Optional[str], pfx_password: Optional[str],
+                      work_dir: Optional[Path]) -> Tuple[str, str]:
+    """
+    The certificate file (followed by its chain) and the private key file uvicorn loads. A PEM pair without a
+    chain is used where it is; a chain is joined to its certificate and a PFX bundle is unpacked into new files
+    in work_dir, or in a new private directory when work_dir is None.
+
+    Raises OSError for a file that cannot be read and ValueError for missing paths or an unreadable bundle.
+    """
+    if not cert_path:
+        raise ValueError("no certificate path is set")
+    if cert_type == "pfx":
+        key, certificate, chain = pkcs12.load_key_and_certificates(
+            Path(cert_path).read_bytes(), pfx_password.encode("utf-8") if pfx_password else None)
+        if key is None or certificate is None:
+            raise ValueError(f"{cert_path} does not hold both a certificate and its private key")
+        directory = work_dir or Path(tempfile.mkdtemp(prefix="jellynouncer-tls-"))
+        certfile, keyfile = directory / "certificate.pem", directory / "key.pem"
+        certfile.write_bytes(b"".join(part.public_bytes(serialization.Encoding.PEM)
+                                      for part in [certificate, *(chain or [])]))
+        write_private(keyfile, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                 serialization.NoEncryption()))
+        return str(certfile), str(keyfile)
+    if not key_path:
+        raise ValueError("no private key path is set")
+    if not chain_path:
+        return cert_path, key_path
+    directory = work_dir or Path(tempfile.mkdtemp(prefix="jellynouncer-tls-"))
+    certfile = directory / "fullchain.pem"
+    certfile.write_bytes(Path(cert_path).read_bytes().rstrip() + b"\n" + Path(chain_path).read_bytes())
+    return str(certfile), key_path
+
+
+def web_listener(config: AppConfig, work_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    The uvicorn.run arguments for the web interface's listener: the HTTPS port with the certificate and key files
+    when HTTPS is configured, else the HTTP port. The ssl section applies when enabled, otherwise web_interface's
+    ssl_* fields. When the certificate and key cannot be loaded together the error is logged and the web interface
+    listens over HTTP, so it stays reachable to correct them.
+    """
+    http = {"port": config.web_interface.port}
+    if config.ssl.enabled:
+        source = config.ssl
+        files = (source.cert_type, source.cert_path, source.key_path, source.chain_path, source.pfx_password)
+        port = source.port
+    elif config.web_interface.ssl_enabled:
+        files = ("pem", config.web_interface.ssl_cert_path, config.web_interface.ssl_key_path, None, None)
+        port = config.web_interface.ssl_port
+    else:
+        return http
+    try:
+        certfile, keyfile = certificate_files(*files, work_dir=work_dir)
+        ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(certfile, keyfile)
+    except (OSError, ValueError) as error:
+        logger.error(f"HTTPS is on but its certificate and key could not be loaded ({error}); the web interface "
+                     f"listens over HTTP on port {http['port']}")
+        return http
+    return {"port": port, "ssl_certfile": certfile, "ssl_keyfile": keyfile, "ssl_ciphers": TLS12_CIPHERS}
+
+
+def public_key_bytes(key) -> bytes:
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def key_for_certificate(certificate_pem: bytes, key_paths: Iterable[str]) -> Optional[str]:
+    """The first of key_paths holding the unencrypted PEM private key a certificate was issued for, or None. Paths
+    that cannot be read or hold no such key are passed over."""
+    wanted = public_key_bytes(x509.load_pem_x509_certificate(certificate_pem).public_key())
+    for key_path in key_paths:
+        try:
+            key = serialization.load_pem_private_key(Path(key_path).read_bytes(), password=None)
+        except (OSError, ValueError, TypeError):
+            continue
+        if public_key_bytes(key.public_key()) == wanted:
+            return key_path
+    return None
 
 
 class SSLManager:
     """
-    Manages SSL/TLS certificates for secure communications.
-    
-    This class handles all aspects of SSL certificate management including
-    loading, validation, generation, and configuration. It supports both
-    PFX and PEM formats and provides utilities for CSR generation.
+    Certificate signing requests for the web interface. Each request's private key is kept, readable only by its
+    owner, in cert_dir and listed in the csr_requests table, so the certificate a CA signs for it can be matched
+    to it when uploaded.
     """
-    
-    def __init__(self, db_path: str = "data/web_interface.db", ssl_config=None):
-        """
-        Initialize SSL Manager.
-        
-        Args:
-            db_path: Database path for SSL settings and CSR tracking
-            ssl_config: Initial SSLConfig object from config.json
-        """
-        self.logger = get_logger("ssl_manager")
+
+    def __init__(self, db_path: str = "data/web_interface.db", cert_dir: Path = Path("data/ssl")):
         self.db_path = db_path
-        self.initial_ssl_config = ssl_config  # Initial config from config.json
-        self.cert_dir = Path("data/certificates")
-        self.cert_dir.mkdir(parents=True, exist_ok=True)
-        
+        self.cert_dir = cert_dir
+
     async def initialize(self):
-        """Initialize SSL settings in database"""
+        """Creates the csr_requests table and the certificate directory."""
+        self.cert_dir.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(self.db_path) as db:
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS ssl_settings (
-                    id INTEGER PRIMARY KEY DEFAULT 1,
-                    ssl_enabled BOOLEAN DEFAULT 0,
-                    cert_type TEXT,  -- 'pem' or 'pfx'
-                    cert_path TEXT,
-                    key_path TEXT,  -- for PEM only
-                    chain_path TEXT,  -- optional chain for PEM
-                    pfx_password TEXT,  -- encrypted password for PFX
-                    port INTEGER DEFAULT 9000,
-                    force_https BOOLEAN DEFAULT 0,
-                    hsts_enabled BOOLEAN DEFAULT 0,
-                    hsts_max_age INTEGER DEFAULT 31536000,
-                    config_hash TEXT,  -- Hash of config.json settings to detect changes
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    CHECK (id = 1)
-                )
-            """)
-            
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS csr_requests (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,75 +154,13 @@ class SSLManager:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
-            
             await db.commit()
-            
-            # Initialize default SSL settings if not exists
-            cursor = await db.execute("SELECT COUNT(*) FROM ssl_settings")
-            if (await cursor.fetchone())[0] == 0:
-                await db.execute("""
-                    INSERT INTO ssl_settings (ssl_enabled, force_https, hsts_enabled) 
-                    VALUES (0, 0, 0)
-                """)
-                await db.commit()
-            
-            # Sync config.json to database if changed
-            await self._sync_config_to_db()
-    
-    async def get_ssl_settings(self) -> Dict[str, Any]:
-        """Get current SSL configuration"""
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM ssl_settings WHERE id = 1")
-            settings = await cursor.fetchone()
-            
-            if settings:
-                return dict(settings)
-            return {
-                "ssl_enabled": False,
-                "cert_type": None,
-                "port": 9000
-            }
-    
-    async def update_ssl_settings(self, settings: Dict[str, Any]) -> bool:
-        """Update SSL configuration in database."""
-        try:
-            async with aiosqlite.connect(self.db_path) as db:
-                await db.execute("""
-                    UPDATE ssl_settings 
-                    SET ssl_enabled = ?, cert_type = ?, cert_path = ?, 
-                        key_path = ?, chain_path = ?, pfx_password = ?,
-                        port = ?, force_https = ?, hsts_enabled = ?, 
-                        hsts_max_age = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = 1
-                """, (
-                    settings.get("ssl_enabled", False),
-                    settings.get("cert_type"),
-                    settings.get("cert_path"),
-                    settings.get("key_path"),
-                    settings.get("chain_path"),
-                    settings.get("pfx_password"),
-                    settings.get("port", 9000),
-                    settings.get("force_https", False),
-                    settings.get("hsts_enabled", False),
-                    settings.get("hsts_max_age", 31536000)
-                ))
-                await db.commit()
-                self.logger.info("SSL settings updated successfully")
-                return True
-        except Exception as e:
-            self.logger.error(f"Failed to update SSL settings: {e}")
-            return False
-    
+
     @staticmethod
     def generate_private_key(key_size: int = 2048) -> rsa.RSAPrivateKey:
         """Generate a new RSA private key"""
-        return rsa.generate_private_key(
-            public_exponent=65537,
-            key_size=key_size,
-            backend=default_backend()
-        )
-    
+        return rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+
     @staticmethod
     def generate_csr(
         private_key: rsa.RSAPrivateKey,
@@ -183,7 +175,7 @@ class SSLManager:
     ) -> x509.CertificateSigningRequest:
         """
         Generate a Certificate Signing Request (CSR)
-        
+
         Args:
             private_key: The private key to use
             common_name: The domain name (CN)
@@ -194,75 +186,42 @@ class SSLManager:
             country: Country code (C) - must be 2 letters
             email: Email address
             san_list: List of Subject Alternative Names
-        
+
         Returns:
             The generated CSR
         """
-        # Build subject
-        subject_components = [
-            x509.NameAttribute(NameOID.COMMON_NAME, common_name),
-        ]
-        
+        subject_components = [x509.NameAttribute(NameOID.COMMON_NAME, common_name)]
         if organization:
-            subject_components.append(
-                x509.NameAttribute(NameOID.ORGANIZATION_NAME, organization)
-            )
+            subject_components.append(x509.NameAttribute(NameOID.ORGANIZATION_NAME, organization))
         if organizational_unit:
-            subject_components.append(
-                x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, organizational_unit)
-            )
+            subject_components.append(x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, organizational_unit))
         if locality:
-            subject_components.append(
-                x509.NameAttribute(NameOID.LOCALITY_NAME, locality)
-            )
+            subject_components.append(x509.NameAttribute(NameOID.LOCALITY_NAME, locality))
         if state:
-            subject_components.append(
-                x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, state)
-            )
+            subject_components.append(x509.NameAttribute(NameOID.STATE_OR_PROVINCE_NAME, state))
         if country and len(country) == 2:
-            subject_components.append(
-                x509.NameAttribute(NameOID.COUNTRY_NAME, country.upper())
-            )
+            subject_components.append(x509.NameAttribute(NameOID.COUNTRY_NAME, country.upper()))
         if email:
-            subject_components.append(
-                x509.NameAttribute(NameOID.EMAIL_ADDRESS, email)
-            )
-        
-        subject = x509.Name(subject_components)
-        
-        # Create CSR builder
-        builder = x509.CertificateSigningRequestBuilder()
-        builder = builder.subject_name(subject)
-        
-        # Add Subject Alternative Names if provided
+            subject_components.append(x509.NameAttribute(NameOID.EMAIL_ADDRESS, email))
+
+        builder = x509.CertificateSigningRequestBuilder().subject_name(x509.Name(subject_components))
+
         if san_list:
             san_names = []
             for san in san_list:
                 if san.startswith("*."):
-                    # Wildcard domain
                     san_names.append(x509.DNSName(san))
                 elif "@" in san:
-                    # Email address
                     san_names.append(x509.RFC822Name(san))
                 elif san.replace(".", "").isdigit():
-                    # IP address
-                    import ipaddress
                     san_names.append(x509.IPAddress(ipaddress.ip_address(san)))
                 else:
-                    # Regular domain
                     san_names.append(x509.DNSName(san))
-            
             if san_names:
-                builder = builder.add_extension(
-                    x509.SubjectAlternativeName(san_names),
-                    critical=False,
-                )
-        
-        # Sign the CSR
-        csr = builder.sign(private_key, hashes.SHA256(), backend=default_backend())
-        
-        return csr
-    
+                builder = builder.add_extension(x509.SubjectAlternativeName(san_names), critical=False)
+
+        return builder.sign(private_key, hashes.SHA256())
+
     async def create_csr_request(
         self,
         common_name: str,
@@ -274,432 +233,46 @@ class SSLManager:
         email: Optional[str] = None,
         key_size: int = 2048,
         san_list: Optional[List[str]] = None
-    ) -> Dict[str, str]:
+    ) -> Dict[str, Any]:
         """
-        Create a new CSR and save it to disk
-        
+        Creates a CSR with a new private key, saves both in cert_dir (the key readable only by its owner) and
+        records the request.
+
         Returns:
-            Dictionary with paths to the CSR and private key files
+            csr_id, csr_path, key_path and csr_content (the CSR in PEM)
         """
-        try:
-            # Generate private key
-            private_key = self.generate_private_key(key_size)
-            
-            # Generate CSR
-            csr = self.generate_csr(
-                private_key,
-                common_name,
-                organization,
-                organizational_unit,
-                locality,
-                state,
-                country,
-                email,
-                san_list
-            )
-            
-            # Generate unique filenames
-            timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            safe_cn = common_name.replace("*", "wildcard").replace(".", "_")
-            
-            csr_filename = f"csr_{safe_cn}_{timestamp}.pem"
-            key_filename = f"key_{safe_cn}_{timestamp}.pem"
-            
-            csr_path = self.cert_dir / csr_filename
-            key_path = self.cert_dir / key_filename
-            
-            # Save CSR
-            with open(csr_path, "wb") as f:
-                f.write(csr.public_bytes(serialization.Encoding.PEM))
-            
-            # Save private key (encrypted with a generated password)
-            key_password = secrets.token_urlsafe(32)
-            with open(key_path, "wb") as f:
-                f.write(private_key.private_bytes(
-                    encoding=serialization.Encoding.PEM,
-                    format=serialization.PrivateFormat.TraditionalOpenSSL,
-                    encryption_algorithm=serialization.BestAvailableEncryption(
-                        key_password.encode()
-                    )
-                ))
-            
-            # Save to database
-            async with aiosqlite.connect(self.db_path) as db:
-                cursor = await db.execute("""
-                    INSERT INTO csr_requests 
-                    (common_name, organization, organizational_unit, locality, 
-                     state, country, email, key_size, csr_path, key_path)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    common_name, organization, organizational_unit, locality,
-                    state, country, email, key_size, str(csr_path), str(key_path)
-                ))
-                await db.commit()
-                csr_id = cursor.lastrowid
-            
-            self.logger.info(f"Created CSR for {common_name}")
-            
-            return {
-                "csr_id": csr_id,
-                "csr_path": str(csr_path),
-                "key_path": str(key_path),
-                "key_password": key_password,
-                "csr_content": csr.public_bytes(serialization.Encoding.PEM).decode()
-            }
-            
-        except Exception as e:
-            self.logger.error(f"Failed to create CSR: {e}")
-            raise
-    
-    def validate_certificate(self, cert_path: str) -> Dict[str, Any]:
-        """
-        Validate and extract information from a certificate
-        
-        Returns:
-            Dictionary with certificate information
-        """
-        try:
-            with open(cert_path, "rb") as f:
-                cert_data = f.read()
-            
-            # Try to load as PEM first
-            try:
-                cert = x509.load_pem_x509_certificate(cert_data, default_backend())
-            except:
-                # Try DER format
-                cert = x509.load_der_x509_certificate(cert_data, default_backend())
-            
-            # Extract certificate information
-            info = {
-                "valid": True,
-                "subject": {
-                    "common_name": None,
-                    "organization": None,
-                    "country": None
-                },
-                "issuer": {
-                    "common_name": None,
-                    "organization": None
-                },
-                "serial_number": str(cert.serial_number),
-                "not_before": cert.not_valid_before.isoformat(),
-                "not_after": cert.not_valid_after.isoformat(),
-                "signature_algorithm": cert.signature_algorithm_oid._name,
-                "san_list": [],
-                "is_self_signed": cert.issuer == cert.subject
-            }
-            
-            # Extract subject information
-            for attribute in cert.subject:
-                if attribute.oid == NameOID.COMMON_NAME:
-                    info["subject"]["common_name"] = str(attribute.value)
-                elif attribute.oid == NameOID.ORGANIZATION_NAME:
-                    info["subject"]["organization"] = str(attribute.value)
-                elif attribute.oid == NameOID.COUNTRY_NAME:
-                    info["subject"]["country"] = str(attribute.value)
-            
-            # Extract issuer information
-            for attribute in cert.issuer:
-                if attribute.oid == NameOID.COMMON_NAME:
-                    info["issuer"]["common_name"] = str(attribute.value)
-                elif attribute.oid == NameOID.ORGANIZATION_NAME:
-                    info["issuer"]["organization"] = str(attribute.value)
-            
-            # Extract SANs
-            try:
-                san_ext = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
-                for san in san_ext.value:
-                    info["san_list"].append(str(san.value))
-            except x509.ExtensionNotFound:
-                pass
-            
-            # Check if certificate is expired
-            now = datetime.now(timezone.utc)
-            if now < cert.not_valid_before or now > cert.not_valid_after:
-                info["valid"] = False
-                info["error"] = "Certificate is expired or not yet valid"
-            
-            return info
-            
-        except Exception as e:
-            self.logger.error(f"Failed to validate certificate: {e}")
-            return {
-                "valid": False,
-                "error": str(e)
-            }
-    
-    def validate_pfx(self, pfx_path: str, password: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Validate and extract information from a PFX/PKCS12 file
-        
-        Returns:
-            Dictionary with certificate information
-        """
-        try:
-            with open(pfx_path, "rb") as f:
-                pfx_data = f.read()
-            
-            # Load PFX
-            pfx_password = password.encode() if password else None
-            private_key, certificate, additional_certs = pkcs12.load_key_and_certificates(
-                pfx_data,
-                pfx_password,
-                backend=default_backend()
-            )
-            
-            if not certificate:
-                return {
-                    "valid": False,
-                    "error": "No certificate found in PFX file"
-                }
-            
-            # Get certificate info
-            info = {
-                "valid": True,
-                "has_private_key": private_key is not None,
-                "subject": {
-                    "common_name": None,
-                    "organization": None
-                },
-                "not_before": certificate.not_valid_before.isoformat(),
-                "not_after": certificate.not_valid_after.isoformat(),
-                "chain_count": len(additional_certs) if additional_certs else 0
-            }
-            
-            # Extract subject information
-            for attribute in certificate.subject:
-                if attribute.oid == NameOID.COMMON_NAME:
-                    info["subject"]["common_name"] = str(attribute.value)
-                elif attribute.oid == NameOID.ORGANIZATION_NAME:
-                    info["subject"]["organization"] = str(attribute.value)
-            
-            # Check expiration
-            now = datetime.now(timezone.utc)
-            if now < certificate.not_valid_before or now > certificate.not_valid_after:
-                info["valid"] = False
-                info["error"] = "Certificate is expired or not yet valid"
-            
-            return info
-            
-        except Exception as e:
-            self.logger.error(f"Failed to validate PFX: {e}")
-            return {
-                "valid": False,
-                "error": str(e)
-            }
-    
-    def create_ssl_context(self, settings: Dict[str, Any]) -> Optional[ssl.SSLContext]:
-        """
-        Create an SSL context from the provided settings
-        
-        Returns:
-            Configured SSL context or None if SSL is disabled
-        """
-        # Check for both 'enabled' (new config) and 'ssl_enabled' (legacy)
-        if not settings.get("enabled") and not settings.get("ssl_enabled"):
-            return None
-        
-        try:
-            context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-            
-            cert_type = settings.get("cert_type")
-            
-            if cert_type == "pem":
-                # Load PEM certificate and key
-                cert_path = settings.get("cert_path")
-                key_path = settings.get("key_path")
-                chain_path = settings.get("chain_path")
-                
-                if not cert_path or not key_path:
-                    self.logger.error("Certificate or key path not provided")
-                    return None
-                
-                # Load certificate chain if provided
-                if chain_path and os.path.exists(chain_path):
-                    context.load_cert_chain(cert_path, key_path, chain_path)
-                else:
-                    context.load_cert_chain(cert_path, key_path)
-                    
-            elif cert_type == "pfx":
-                # Load PFX certificate
-                pfx_path = settings.get("cert_path")
-                pfx_password = settings.get("pfx_password")
-                
-                if not pfx_path:
-                    self.logger.error("PFX path not provided")
-                    return None
-                
-                # Convert PFX to PEM format temporarily
-                with open(pfx_path, "rb") as f:
-                    pfx_data = f.read()
-                
-                pfx_password_bytes = pfx_password.encode() if pfx_password else None
-                private_key, certificate, additional_certs = pkcs12.load_key_and_certificates(
-                    pfx_data,
-                    pfx_password_bytes,
-                    backend=default_backend()
-                )
-                
-                # Create temporary PEM files
-                temp_cert = self.cert_dir / f"temp_cert_{os.getpid()}.pem"
-                temp_key = self.cert_dir / f"temp_key_{os.getpid()}.pem"
-                
-                try:
-                    # Write certificate
-                    with open(temp_cert, "wb") as f:
-                        f.write(certificate.public_bytes(serialization.Encoding.PEM))
-                        # Add chain certificates if present
-                        if additional_certs:
-                            for cert in additional_certs:
-                                f.write(cert.public_bytes(serialization.Encoding.PEM))
-                    
-                    # Write private key
-                    with open(temp_key, "wb") as f:
-                        f.write(private_key.private_bytes(
-                            encoding=serialization.Encoding.PEM,
-                            format=serialization.PrivateFormat.TraditionalOpenSSL,
-                            encryption_algorithm=serialization.NoEncryption()
-                        ))
-                    
-                    # Load into context
-                    context.load_cert_chain(str(temp_cert), str(temp_key))
-                    
-                finally:
-                    # Clean up temporary files
-                    if temp_cert.exists():
-                        temp_cert.unlink()
-                    if temp_key.exists():
-                        temp_key.unlink()
-            
-            else:
-                self.logger.error(f"Unknown certificate type: {cert_type}")
-                return None
-            
-            # Configure SSL options
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.set_ciphers('ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!MD5:!DSS')
-            
-            self.logger.info("SSL context created successfully")
-            return context
-            
-        except Exception as e:
-            self.logger.error(f"Failed to create SSL context: {e}")
-            return None
-    
-    async def _sync_config_to_db(self):
-        """Sync config.json SSL settings to database if changed."""
-        if not self.initial_ssl_config:
-            return
-            
-        try:
-            # Calculate hash of config settings
-            import hashlib
-            import json
-            config_dict = self.initial_ssl_config.model_dump() if hasattr(self.initial_ssl_config, 'model_dump') else {}
-            if config_dict:
-                config_hash = hashlib.sha256(json.dumps(config_dict, sort_keys=True).encode()).hexdigest()
-                
-                async with aiosqlite.connect(self.db_path) as db:
-                    # Check if settings exist and if config has changed
-                    cursor = await db.execute("SELECT config_hash FROM ssl_settings WHERE id = 1")
-                    row = await cursor.fetchone()
-                    
-                    if not row:
-                        # First time - insert settings from config
-                        await db.execute("""
-                            INSERT INTO ssl_settings (
-                                ssl_enabled, cert_type, cert_path, key_path, chain_path,
-                                pfx_password, port, force_https, hsts_enabled, hsts_max_age, config_hash
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            config_dict.get("enabled", False),
-                            config_dict.get("cert_type"),
-                            config_dict.get("cert_path"),
-                            config_dict.get("key_path"),
-                            config_dict.get("chain_path"),
-                            config_dict.get("pfx_password"),
-                            config_dict.get("port", 9000),
-                            config_dict.get("force_https", False),
-                            config_dict.get("hsts_enabled", False),
-                            config_dict.get("hsts_max_age", 31536000),
-                            config_hash
-                        ))
-                        await db.commit()
-                        self.logger.info("Initialized SSL settings from config.json")
-                    elif row[0] != config_hash:
-                        # Config has changed - update database
-                        await db.execute("""
-                            UPDATE ssl_settings 
-                            SET ssl_enabled = ?, cert_type = ?, cert_path = ?, 
-                                key_path = ?, chain_path = ?, pfx_password = ?,
-                                port = ?, force_https = ?, hsts_enabled = ?, 
-                                hsts_max_age = ?, config_hash = ?, updated_at = CURRENT_TIMESTAMP
-                            WHERE id = 1
-                        """, (
-                            config_dict.get("enabled", False),
-                            config_dict.get("cert_type"),
-                            config_dict.get("cert_path"),
-                            config_dict.get("key_path"),
-                            config_dict.get("chain_path"),
-                            config_dict.get("pfx_password"),
-                            config_dict.get("port", 9000),
-                            config_dict.get("force_https", False),
-                            config_dict.get("hsts_enabled", False),
-                            config_dict.get("hsts_max_age", 31536000),
-                            config_hash
-                        ))
-                        await db.commit()
-                        self.logger.info("Updated SSL settings from config.json (config changed)")
-                    else:
-                        self.logger.debug("SSL settings unchanged in config.json")
-                        
-        except Exception as e:
-            self.logger.error(f"Failed to sync config to database: {e}")
-            # Don't fail initialization if sync fails
-    
-    async def test_ssl_configuration(self, settings: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Test SSL configuration by creating a test server
-        
-        Returns:
-            Dictionary with test results
-        """
-        context = self.create_ssl_context(settings)
-        
-        if not context:
-            return {
-                "success": False,
-                "error": "Failed to create SSL context"
-            }
-        
-        try:
-            # Create a test server socket
-            test_port = settings.get("port", 9000)
-            
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock.bind(('127.0.0.1', test_port))
-                sock.listen(5)
-                
-                with context.wrap_socket(sock, server_side=True):
-                    # If we get here, SSL is configured correctly
-                    return {
-                        "success": True,
-                        "message": f"SSL configuration valid, test server created on port {test_port}"
-                    }
-                    
-        except OSError as e:
-            if "Address already in use" in str(e):
-                return {
-                    "success": True,
-                    "message": "SSL configuration appears valid (port in use)"
-                }
-            return {
-                "success": False,
-                "error": f"SSL configuration error: {str(e)}"
-            }
-        except Exception as e:
-            return {
-                "success": False,
-                "error": f"SSL test failed: {str(e)}"
-            }
+        private_key = self.generate_private_key(key_size)
+        csr = self.generate_csr(private_key, common_name, organization, organizational_unit, locality, state,
+                                country, email, san_list)
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        safe_cn = common_name.replace("*", "wildcard").replace(".", "_")
+        csr_path = self.cert_dir / f"csr_{safe_cn}_{timestamp}.pem"
+        key_path = self.cert_dir / f"key_{safe_cn}_{timestamp}.pem"
+
+        csr_pem = csr.public_bytes(serialization.Encoding.PEM)
+        csr_path.write_bytes(csr_pem)
+        write_private(key_path, private_key.private_bytes(serialization.Encoding.PEM,
+                                                          serialization.PrivateFormat.PKCS8,
+                                                          serialization.NoEncryption()))
+
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("""
+                INSERT INTO csr_requests
+                (common_name, organization, organizational_unit, locality,
+                 state, country, email, key_size, csr_path, key_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (common_name, organization, organizational_unit, locality,
+                  state, country, email, key_size, str(csr_path), str(key_path)))
+            await db.commit()
+            csr_id = cursor.lastrowid
+
+        logger.info(f"Created CSR for {common_name}")
+        return {"csr_id": csr_id, "csr_path": str(csr_path), "key_path": str(key_path),
+                "csr_content": csr_pem.decode("ascii")}
+
+    async def csr_key_paths(self) -> List[str]:
+        """The private key paths of the recorded signing requests, newest first."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("SELECT key_path FROM csr_requests WHERE key_path IS NOT NULL ORDER BY id DESC")
+            return [row[0] for row in await cursor.fetchall()]

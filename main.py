@@ -145,20 +145,13 @@ class ServiceLauncher:
                 logger.error(traceback.format_exc())
                 raise
             
-            logger.info("Starting Web Interface on port 1985...")
+            logger.info("Starting Web Interface...")
             
-            # Check if SSL is configured
-            try:
-                ssl_config = asyncio.run(web_api.get_ssl_config())
-                logger.info(f"SSL config retrieved: ssl_enabled={ssl_config.get('ssl_context') is not None}")
-            except Exception as ssl_error:
-                logger.error(f"Failed to get SSL config: {ssl_error}")
-                import traceback
-                logger.error(traceback.format_exc())
-                raise
+            # The port, and the certificate files when HTTPS is configured
+            listener = web_api.listener_settings()
             
-            port = ssl_config.get("port", 1985)
-            protocol = "https" if ssl_config.get("ssl_context") else "http"
+            port = listener["port"]
+            protocol = "https" if "ssl_certfile" in listener else "http"
             
             logger.info(f"Web Interface will be available at {protocol}://localhost:{port}")
             
@@ -169,11 +162,9 @@ class ServiceLauncher:
             uvicorn.run(
                 "jellynouncer.web_api:app",
                 host="0.0.0.0",
-                port=port,
-                ssl_keyfile=ssl_config.get("ssl_keyfile"),
-                ssl_certfile=ssl_config.get("ssl_certfile"),
                 log_level=os.environ.get("LOG_LEVEL", "info").lower(),
                 access_log=False,  # We have our own logging
+                **listener,
                 **proxy_settings()
             )
         except Exception as e:

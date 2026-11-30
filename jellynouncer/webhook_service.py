@@ -647,11 +647,10 @@ class WebhookService:
 
             # Check Discord webhook status
             try:
-                webhook_status = self.discord.get_webhook_status()
+                enabled_webhooks = self.discord.get_webhook_status()["configured_webhooks"]
                 health_data["components"]["discord"] = {
-                    "status": "healthy" if webhook_status.get("configured", False) else "warning",
-                    "webhooks_configured": webhook_status.get("webhook_count", 0),
-                    "enabled_webhooks": webhook_status.get("enabled_count", 0)
+                    "status": "healthy" if enabled_webhooks else "warning",
+                    "enabled_webhooks": enabled_webhooks
                 }
             except Exception as e:
                 health_data["components"]["discord"] = {

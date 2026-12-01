@@ -5,7 +5,7 @@ import asyncio
 import time
 
 from jellynouncer.config_models import DiscordConfig, WebhookConfig
-from jellynouncer.discord_services import DiscordNotifier, retry_after_seconds
+from jellynouncer.discord_services import DiscordNotifier, embed_text_length, fit_discord_limits, retry_after_seconds
 
 URL_A = "https://discord.com/api/webhooks/1/a"
 URL_B = "https://discord.com/api/webhooks/2/b"
@@ -97,3 +97,32 @@ async def test_a_retry_that_finds_the_queue_full_is_dropped_instead_of_blocking_
 
 def test_retry_after_may_be_decimal_seconds():
     assert (retry_after_seconds("1.5"), retry_after_seconds("2"), retry_after_seconds(None)) == (1.5, 2.0, 60.0)
+
+
+async def test_a_message_over_discords_limits_is_cut_to_fit_and_sent():
+    notifier = DiscordNotifier(DiscordConfig(webhooks={
+        "default": WebhookConfig(name="General", url=URL_A, enabled=True)}))
+    sent = []
+
+    async def send_webhook(webhook_url, data):
+        sent.append(data)
+        return "sent"
+
+    notifier.send_webhook = send_webhook
+    group = {"title": "T" * 300, "description": "x" * 5000,
+             "fields": [{"name": f"Item {n}", "value": "y" * 1500} for n in range(30)]}
+
+    result = await notifier._deliver(URL_A, {"embeds": [group]}, "a group of 30")
+
+    [embed] = sent[0]["embeds"]
+    assert result["success"]
+    assert (len(embed["title"]), len(embed["description"])) <= (256, 4096)
+    assert len(embed["fields"]) <= 25 and all(len(field["value"]) <= 1024 for field in embed["fields"])
+    assert embed_text_length(embed) <= 6000
+
+
+def test_a_message_within_discords_limits_is_sent_as_it_is():
+    body = {"embeds": [{"title": "Heat", "description": "A heist film.", "fields": [{"name": "Year", "value": "1995"}]}],
+            "username": "Jellynouncer"}
+
+    assert fit_discord_limits(body) == body

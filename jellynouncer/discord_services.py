@@ -24,6 +24,7 @@ License: MIT
 """
 
 import asyncio
+import copy
 import json
 import os
 import time
@@ -77,6 +78,59 @@ def retry_after_seconds(value: Optional[str]) -> float:
 def shipped_template_name(setting: str) -> str:
     """The file name TemplatesConfig gives a template setting by default."""
     return TemplatesConfig.model_fields[setting].default
+
+
+# Discord's limits for a webhook message's embeds, in characters and counts
+EMBED_TEXT_LIMITS = (("title", 256), ("description", 4096))
+FIELD_TEXT_LIMITS = (("name", 256), ("value", 1024))
+MAX_EMBEDS, MAX_FIELDS, MAX_EMBED_TEXT = 10, 25, 6000
+
+
+def clip(text: str, limit: int) -> str:
+    """text cut to limit characters, its last one an ellipsis, when it is longer."""
+    return text if len(text) <= limit else text[:max(limit - 1, 0)] + "…"
+
+
+def embed_text_length(embed: Dict[str, Any]) -> int:
+    """The characters of an embed that count towards Discord's 6000: title, description, fields, footer, author."""
+    fields = embed.get("fields") if isinstance(embed.get("fields"), list) else []
+    footer = embed.get("footer") if isinstance(embed.get("footer"), dict) else {}
+    author = embed.get("author") if isinstance(embed.get("author"), dict) else {}
+    texts = [embed.get("title"), embed.get("description"), footer.get("text"), author.get("name")]
+    texts += [part for field in fields if isinstance(field, dict) for part in (field.get("name"), field.get("value"))]
+    return sum(len(text) for text in texts if isinstance(text, str))
+
+
+def fit_discord_limits(body: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of a webhook body within the sizes Discord accepts, so a long overview or a large group is shortened
+    rather than refused: at most 10 embeds of at most 25 fields, each text clipped to its limit, and when the
+    embeds' text is still over 6000 characters, fields dropped and then descriptions clipped, last embed first."""
+    body = copy.deepcopy(body)
+    embeds = [embed for embed in body.get("embeds") or [] if isinstance(embed, dict)][:MAX_EMBEDS]
+    for embed in embeds:
+        for key, limit in EMBED_TEXT_LIMITS:
+            if isinstance(embed.get(key), str):
+                embed[key] = clip(embed[key], limit)
+        if isinstance(embed.get("fields"), list):
+            embed["fields"] = embed["fields"][:MAX_FIELDS]
+            for field in embed["fields"]:
+                for key, limit in FIELD_TEXT_LIMITS:
+                    if isinstance(field, dict) and isinstance(field.get(key), str):
+                        field[key] = clip(field[key], limit)
+        if isinstance(embed.get("footer"), dict) and isinstance(embed["footer"].get("text"), str):
+            embed["footer"]["text"] = clip(embed["footer"]["text"], 2048)
+        if isinstance(embed.get("author"), dict) and isinstance(embed["author"].get("name"), str):
+            embed["author"]["name"] = clip(embed["author"]["name"], 256)
+
+    for embed in reversed(embeds):
+        while sum(map(embed_text_length, embeds)) > MAX_EMBED_TEXT and embed.get("fields"):
+            embed["fields"].pop()
+        excess = sum(map(embed_text_length, embeds)) - MAX_EMBED_TEXT
+        if excess > 0 and isinstance(embed.get("description"), str):
+            embed["description"] = clip(embed["description"], max(len(embed["description"]) - excess, 1))
+    if "embeds" in body:
+        body["embeds"] = embeds
+    return body
 
 
 def template_cache_dir() -> str:
@@ -943,8 +997,9 @@ class DiscordNotifier:
         return await self._send_or_queue(webhook_url, webhook_data, label)
 
     async def _send_or_queue(self, webhook_url: str, body: Dict[str, Any], label: str) -> Dict[str, Any]:
-        """Sends a webhook body now, or queues it while the webhook is rate limited or after Discord asks to wait or
-        fails for a reason that may pass; a request Discord refuses for good fails."""
+        """Sends a webhook body, cut to Discord's size limits, now; or queues it while the webhook is rate limited or
+        after Discord asks to wait or fails for a reason that may pass; a request Discord refuses for good fails."""
+        body = fit_discord_limits(body)
         if not await self.is_rate_limited(webhook_url):
             outcome = await self.send_webhook(webhook_url, body)
             if outcome == SENT:

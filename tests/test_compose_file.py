@@ -46,6 +46,14 @@ def test_the_image_and_the_compose_file_leave_the_server_settings_to_config_json
     assert not (compose_variables | image_variables) & {"PORT", "HOST", "LOG_LEVEL", "JELLYNOUNCER_RUN_MODE"}
 
 
+def test_the_entrypoint_finds_the_default_configuration_where_the_image_puts_it():
+    entrypoint = (ROOT / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    looked_for = re.search(r'DEFAULT_CONFIG_FILE="\$\{DEFAULTS_DIR\}/([^"]+)"', entrypoint).group(1)
+    copied_to = re.search(r"COPY [^\n]*\bconfig/ /app/defaults/(\S+)", DOCKERFILE.read_text(encoding="utf-8")).group(1)
+
+    assert looked_for == copied_to.rstrip("/") + "/config.json"
+
+
 def test_shell_scripts_check_out_with_unix_line_endings():
     attribute = subprocess.run(["git", "check-attr", "eol", "docker-entrypoint.sh"], cwd=ROOT,
                                capture_output=True, text=True).stdout

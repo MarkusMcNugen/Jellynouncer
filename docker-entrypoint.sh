@@ -148,7 +148,7 @@ readonly CERTS_DIR="${DATA_DIR}/certificates"
 
 # File paths
 readonly CONFIG_FILE="${CONFIG_DIR}/config.json"
-readonly DEFAULT_CONFIG_FILE="${DEFAULTS_DIR}/config.json"
+readonly DEFAULT_CONFIG_FILE="${DEFAULTS_DIR}/config/config.json"
 readonly TEMP_DIR="/tmp/jellynotify-init-$"
 
 # Process tracking

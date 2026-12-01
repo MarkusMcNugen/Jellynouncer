@@ -21,7 +21,7 @@ import os
 import sys
 import time
 import locale
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from colorama import init, Fore
 
 # Initialize colorama for Windows support
@@ -902,5 +902,23 @@ class SyncProgressDisplay:
             self._output(f"+{border_line}+", force_log=True)
 
 
-# Export the main class
-__all__ = ['SyncProgressDisplay']
+def sync_rate(items_stored: int, items_total: int, elapsed_seconds: float) -> Tuple[float, float, Optional[int]]:
+    """A library sync's percentage stored, items stored per second, and seconds left at that rate. The seconds left
+    are None until an item is stored, and while the library's item count is not yet known."""
+    percent = min(items_stored / items_total * 100, 100.0) if items_total > 0 else 0.0
+    rate = items_stored / elapsed_seconds if elapsed_seconds > 0 else 0.0
+    eta = round((items_total - items_stored) / rate) if rate > 0 and items_total >= items_stored else None
+    return percent, rate, eta
+
+
+def sync_progress_line(items_stored: int, items_total: int, elapsed_seconds: float) -> str:
+    """One log line on a library sync's progress: the items stored of the library's count, the rate, and the time
+    left at that rate."""
+    percent, rate, eta = sync_rate(items_stored, items_total, elapsed_seconds)
+    line = f"Library sync: {items_stored:,} of {items_total:,} items stored ({percent:.0f}%), {rate:.0f} items/s"
+    if eta is not None:
+        line += f", about {SyncProgressDisplay._format_time(eta)} left"
+    return line
+
+
+__all__ = ['SyncProgressDisplay', 'sync_rate', 'sync_progress_line']

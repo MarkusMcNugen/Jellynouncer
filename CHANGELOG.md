@@ -50,6 +50,7 @@ What changed in each Jellynouncer release.
 - Dashboard statistics are counted once per event, in one row per hour, and a statistics write that fails no longer fails the webhook.
 - The web interface serves HTTPS when it is configured; it used to move to its HTTPS port and serve plain HTTP there. The `ssl` settings apply when enabled, otherwise the `web_interface.ssl_*` ones, from the next restart, and generating a certificate signing request works.
 - Library syncs no longer hang, no longer hold webhooks back while they run, and write only the items that changed. `/sync` starts a sync and returns at once.
+- The overview shows a library sync while it runs, with its progress, speed and time left, and the log reports the items stored after each batch. In a container a sync was silent from its start to its end.
 - The notice that Jellyfin is back says how long it was down.
 - A deletion pairs with an addition of the same episode of the same series, not with any item of the same name, and a replaced file is announced as an upgrade.
 - A notification Discord rate-limits, a Jellyfin status notice included, is queued and sent when Discord allows instead of being dropped. A notification waiting for its retry no longer holds up the rest of the queue, and one Discord refuses for good is dropped at once instead of retried.

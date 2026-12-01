@@ -61,6 +61,7 @@ from jellynouncer.database_manager import DatabaseManager
 from jellynouncer.jellyfin_api import JellyfinAPI
 from jellynouncer.security_middleware import proxy_settings, setup_security_middleware
 from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
+from jellynouncer.sync_progress import sync_rate
 from jellynouncer.utils import get_web_logger, setup_web_logging
 from jellynouncer.web_database import WebDatabaseManager
 from jellynouncer.webhook_service import WebhookService
@@ -216,6 +217,25 @@ class SyncedItems(BaseModel):
     items_per_second: float = 0
     eta_seconds: Optional[int] = None
     sync_started_at: Optional[str] = None
+
+
+def sync_progress_fields(progress: Optional[Dict[str, Any]], now: datetime) -> Dict[str, Any]:
+    """The SyncedItems fields describing a library sync in progress, from the progress record the webhook service
+    keeps while one runs (DatabaseManager.get_stats()["sync_progress"]); none without a record."""
+    if not progress:
+        return {}
+    started = datetime.fromisoformat(progress["started_at"])
+    percent, rate, eta = sync_rate(progress["items_stored"], progress["items_total"],
+                                   (now - started).total_seconds())
+    return {
+        "is_syncing": True,
+        "sync_progress": round(percent, 1),
+        "items_processed": progress["items_stored"],
+        "items_total": progress["items_total"],
+        "items_per_second": round(rate, 1),
+        "eta_seconds": eta,
+        "sync_started_at": progress["started_at"],
+    }
 
 
 class HistoricalStats(BaseModel):
@@ -974,7 +994,8 @@ class WebInterfaceService:
                     database_size_mb=db_stats.get("db_size_mb", 0),
                     last_sync_time=db_stats.get("last_sync_time"),
                     sync_type=db_stats.get("sync_type"),
-                    recent_additions=db_stats.get("recent_additions", 0)
+                    recent_additions=db_stats.get("recent_additions", 0),
+                    **sync_progress_fields(db_stats.get("sync_progress"), datetime.now(timezone.utc))
                 )
                 
                 # Also update legacy fields for compatibility

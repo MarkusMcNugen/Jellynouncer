@@ -19,6 +19,7 @@ import {
 import { apiService } from '../services/api';
 import { Icon } from '../components/FontAwesomeIcon';
 import logger from '../services/logger';
+import { syncEtaLabel } from '../utils/syncProgress';
 
 // Register Chart.js components
 ChartJS.register(
@@ -617,15 +618,10 @@ const Overview = () => {
                               <span>Speed:</span>
                               <span className="font-medium">{(stats.synced_items.items_per_second || 0).toFixed(1)} items/sec</span>
                             </div>
-                            {stats.synced_items.eta_seconds && (
+                            {syncEtaLabel(stats.synced_items.eta_seconds) && (
                               <div className="flex justify-between">
                                 <span>ETA:</span>
-                                <span className="font-medium">
-                                  {stats.synced_items.eta_seconds > 60 
-                                    ? `${Math.floor(stats.synced_items.eta_seconds / 60)}m ${stats.synced_items.eta_seconds % 60}s`
-                                    : `${stats.synced_items.eta_seconds}s`
-                                  }
-                                </span>
+                                <span className="font-medium">{syncEtaLabel(stats.synced_items.eta_seconds)}</span>
                               </div>
                             )}
                             {/* Progress bar in tooltip */}

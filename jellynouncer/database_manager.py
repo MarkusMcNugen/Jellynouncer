@@ -362,7 +362,19 @@ class DatabaseManager:
                                      CURRENT_TIMESTAMP
                                  )
                                  """)
-                
+
+                # The library sync in progress: one row while a sync runs, read by the web interface's overview
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS sync_progress (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        sync_type TEXT,
+                        started_at TEXT,
+                        items_total INTEGER DEFAULT 0,
+                        items_stored INTEGER DEFAULT 0,
+                        updated_at TEXT
+                    )
+                """)
+
                 # Create Jellyfin server stats table for dashboard metrics
                 await db.execute("""
                     CREATE TABLE IF NOT EXISTS jellyfin_stats (
@@ -830,6 +842,14 @@ class DatabaseManager:
                     stats['last_sync_time'] = None
                     stats['sync_type'] = None
                     stats['sync_timestamp'] = None
+
+                cursor = await db.execute("""
+                    SELECT sync_type, started_at, items_total, items_stored, updated_at
+                    FROM sync_progress
+                    WHERE id = 1
+                """)
+                row = await cursor.fetchone()
+                stats['sync_progress'] = dict(row) if row else None
                 return stats
 
         except Exception as e:
@@ -908,6 +928,31 @@ class DatabaseManager:
 
         except Exception as e:
             self.logger.warning(f"Failed to update last sync time: {e}")
+
+    async def record_sync_progress(self, sync_type: str, started_at: datetime, items_total: int,
+                                   items_stored: int) -> None:
+        """Records the library sync in progress: its type, when it started, the library's item count (0 until known)
+        and the items stored so far, with the time of this update."""
+        try:
+            async with self._connect() as db:
+                await db.execute("""
+                    INSERT OR REPLACE INTO sync_progress
+                        (id, sync_type, started_at, items_total, items_stored, updated_at)
+                    VALUES (1, ?, ?, ?, ?, ?)
+                """, (sync_type, started_at.isoformat(), items_total, items_stored,
+                      datetime.now(timezone.utc).isoformat()))
+                await db.commit()
+        except Exception as e:
+            self.logger.warning(f"Failed to record the library sync's progress: {e}")
+
+    async def clear_sync_progress(self) -> None:
+        """Removes the record of a library sync in progress."""
+        try:
+            async with self._connect() as db:
+                await db.execute("DELETE FROM sync_progress")
+                await db.commit()
+        except Exception as e:
+            self.logger.warning(f"Failed to clear the library sync's progress: {e}")
 
     async def vacuum_database(self) -> bool:
         """

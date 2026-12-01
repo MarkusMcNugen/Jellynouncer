@@ -170,7 +170,7 @@ These routes need a signed-in user while sign-in is on, and none while it is off
 
 | Method and path | Parameters | Answer |
 |---|---|---|
-| `GET /api/overview` | | the dashboard's figures: `total_items`, `items_today`, `items_week`, `discord_webhooks`, `recent_notifications`, `queue_stats`, `system_health`, `jellyfin_stats`, `historical_stats` (hourly counts for 24 hours), `synced_items`, `webhook_stats`, `notification_stats`, `filtering_stats`, `channel_routing` |
+| `GET /api/overview` | | the dashboard's figures: `total_items`, `items_today`, `items_week`, `discord_webhooks`, `recent_notifications`, `queue_stats`, `system_health`, `jellyfin_stats`, `historical_stats` (hourly counts for 24 hours), `synced_items` (the database's item counts and, while a library sync runs, `is_syncing`, `sync_progress`, `items_processed`, `items_total`, `items_per_second`, `eta_seconds` and `sync_started_at`), `webhook_stats`, `notification_stats`, `filtering_stats`, `channel_routing` |
 | `POST /api/overview/refresh` | | refreshes the Jellyfin statistics in the background and answers `{"success", "message", "stats"}` with the current figures |
 | `GET /api/notifications` | `page` (from 1), `limit` (1 to 100, default 50), `hours` (1 to 24, default 4) | `{"notifications", "page", "limit", "total", "total_pages"}`, newest first |
 

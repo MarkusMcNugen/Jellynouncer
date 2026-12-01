@@ -39,7 +39,7 @@ from .discord_services import DiscordNotifier
 from .metadata_services import MetadataService
 from .change_detector import ChangeDetector
 from .utils import get_logger
-from .sync_progress import SyncProgressDisplay
+from .sync_progress import SyncProgressDisplay, sync_progress_line
 from .template_files import refresh_unmodified_templates
 from .web_database import WebDatabaseManager
 
@@ -969,6 +969,8 @@ class WebhookService:
             tasks from crashing the main service.
         """
         self.logger.info("Starting background maintenance tasks")
+        # A sync this service was running when it stopped left its progress record behind
+        await self.db.clear_sync_progress()
         await self._check_initial_sync()
 
         while not self.shutdown_event.is_set():
@@ -1140,10 +1142,9 @@ class WebhookService:
             self.sync_in_progress = True
             self.is_background_sync = background
 
-            if background:
-                self.logger.info("Starting background library sync...")
-            else:
-                self.logger.info("Starting foreground library sync...")
+            sync_type = "background" if background else ("manual" if self.initial_sync_complete else "initial")
+            sync_started_at = datetime.fromtimestamp(sync_start_time, timezone.utc)
+            self.logger.info(f"Starting {sync_type} library sync...")
 
             # Check Jellyfin connectivity before starting
             if not await self.jellyfin.is_connected():
@@ -1156,6 +1157,8 @@ class WebhookService:
                     "errors": 0,
                     "processing_time": round(time.time() - sync_start_time, 2)
                 }
+
+            await self.db.record_sync_progress(sync_type, sync_started_at, 0, 0)
 
             # Use adaptive batch sizing (will be determined based on library size)
             # API will automatically select optimal batch size
@@ -1201,7 +1204,6 @@ class WebhookService:
                         
                         # Initialize progress display on first batch
                         if batch_num == 1 and progress_display is None:
-                            sync_type = "initial" if not background else "background"
                             progress_display = SyncProgressDisplay(
                                 total_items=total_count,
                                 batch_size=len(batch_items),
@@ -1472,7 +1474,12 @@ class WebhookService:
                             self.logger.error(f"Error processing batch {batch_num}: {e}")
                             sync_state['batch_errors'] += 1
                             sync_state['total_individual_errors'] += len(batch_items)
-                        
+
+                        await self.db.record_sync_progress(sync_type, sync_started_at, sync_state['total_items'],
+                                                           sync_state['items_processed'])
+                        self.logger.info(sync_progress_line(sync_state['items_processed'], sync_state['total_items'],
+                                                            time.time() - sync_start_time))
+
                         # Small delay to prevent overwhelming the database
                         if not sync_state['producer_done']:
                             await asyncio.sleep(0.1)  # Hardcoded optimal delay
@@ -1578,6 +1585,7 @@ class WebhookService:
             # Always reset sync flags, even if an error occurred
             self.sync_in_progress = False
             self.is_background_sync = False
+            await self.db.clear_sync_progress()
 
     def _initial_sync_marker(self) -> Path:
         """The file whose presence records that the initial library sync has run, in the configured data

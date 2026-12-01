@@ -1193,6 +1193,8 @@ class MetadataServicesConfig(BaseModel):
     tvdb_cache_ttl_hours: int = Field(default=24, ge=1, le=8760, description="TVDB metadata cache duration in hours")
     request_timeout_seconds: int = Field(default=10, ge=1, le=60, description="HTTP request timeout")
     retry_attempts: int = Field(default=3, ge=1, le=10, description="Number of retry attempts")
+    rate_limit_wait_seconds: int = Field(default=60, ge=0, le=3600, description="Longest rate limit a lookup "
+                                         "waits out before the notification goes without that service's data")
 
 
 # ==================== TOP-LEVEL CONFIGURATION ====================

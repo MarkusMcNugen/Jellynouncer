@@ -90,7 +90,8 @@ export const configDescriptions = {
     cache_duration_hours: "How long to cache metadata before refreshing.",
     tvdb_cache_ttl_hours: "Specific cache duration for TVDb data.",
     request_timeout_seconds: "Maximum wait time for external API responses.",
-    retry_attempts: "Number of retries for failed metadata requests."
+    retry_attempts: "Number of retries for failed metadata requests.",
+    rate_limit_wait_seconds: "The longest rate limit a lookup waits out, in seconds (0 to 3600). When a service asks for a longer wait, the notification goes out without that service's data."
   },
   
   server: {

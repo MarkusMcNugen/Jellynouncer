@@ -166,6 +166,7 @@ A stored item that comes back changed is announced as upgraded when a property i
 | `cache_duration_hours` | `168` | how long a fetched rating is reused, 1 to 8760 |
 | `tvdb_cache_ttl_hours` | `24` | how long TVDB answers are reused, 1 to 8760 |
 | `request_timeout_seconds`, `retry_attempts` | `10`, `3` | TVDB's request timeout and retries |
+| `rate_limit_wait_seconds` | `60` | the longest rate limit a TVDB lookup waits out, 0 to 3600; when TVDB asks for a longer wait, the notification goes out without TVDB data. Set under Configuration → External APIs |
 
 A service is used when it is enabled and has a key. Keys come from [omdbapi.com](https://www.omdbapi.com/apikey.aspx), [themoviedb.org](https://developer.themoviedb.org/docs/getting-started) and [thetvdb.com](https://thetvdb.com/api-information).
 

@@ -240,6 +240,7 @@ class TVDB:
         max_retries: int = MAX_RETRIES,
         enable_caching: bool = True,
         cache_ttl: int = 3600,
+        max_rate_limit_wait: float = 60,
     ) -> None:
         """
         Initialize TVDB API client.
@@ -251,6 +252,7 @@ class TVDB:
             max_retries: Maximum number of retry attempts
             enable_caching: Whether to enable response caching
             cache_ttl: Cache time-to-live in seconds
+            max_rate_limit_wait: the longest Retry-After a request waits out; a longer one fails the request
         """
         self.api_key = api_key
         self.pin = pin
@@ -258,6 +260,7 @@ class TVDB:
         self.max_retries = max_retries
         self.enable_caching = enable_caching
         self.cache_ttl = cache_ttl
+        self.max_rate_limit_wait = max_rate_limit_wait
 
         # Authentication state
         self.bearer_token: Optional[str] = None
@@ -400,6 +403,7 @@ class TVDB:
                 return cached_data
 
         last_exception = None
+        logged_in_again = False
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -456,7 +460,10 @@ class TVDB:
                         )
 
                     elif response.status == 429:
-                        retry_after = int(response.headers.get('Retry-After', 60))
+                        try:
+                            retry_after = float(response.headers.get('Retry-After', 60))
+                        except ValueError:
+                            retry_after = 60.0
                         error_data = await response.json() if response.content_type == 'application/json' else {}
                         raise TVDBRateLimitError(
                             f"Rate limit exceeded: {error_data.get('Error', 'Too many requests')}",
@@ -482,16 +489,26 @@ class TVDB:
                         )
 
             except TVDBRateLimitError as e:
-                if attempt < self.max_retries:
-                    wait_time = e.retry_after
-                    self.logger.warning(f"Rate limited, waiting {wait_time} seconds before retry")
-                    await asyncio.sleep(wait_time)
+                # Metadata is optional: a notification waits out a short limit, not a long one
+                if attempt < self.max_retries and e.retry_after <= self.max_rate_limit_wait:
+                    self.logger.warning(f"Rate limited, waiting {e.retry_after} seconds before retry")
+                    await asyncio.sleep(e.retry_after)
                     last_exception = e
                     continue
-                else:
-                    raise e
+                raise e
 
-            except (TVDBAuthenticationError, TVDBNotFoundError) as e:
+            except TVDBAuthenticationError as e:
+                # A token TVDB stopped accepting is replaced once by logging in again
+                if require_auth and not logged_in_again:
+                    logged_in_again = True
+                    self.bearer_token = None
+                    await self.authenticate()
+                    headers["Authorization"] = f"Bearer {self.bearer_token}"
+                    last_exception = e
+                    continue
+                raise e
+
+            except TVDBNotFoundError as e:
                 raise e
 
             except (ClientError, asyncio.TimeoutError, TVDBServerError) as e:

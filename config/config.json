@@ -29,7 +29,8 @@
     "cache_duration_hours": 168,
     "tvdb_cache_ttl_hours": 24,
     "request_timeout_seconds": 10,
-    "retry_attempts": 3
+    "retry_attempts": 3,
+    "rate_limit_wait_seconds": 60
   },
   "discord": {
     "webhooks": {

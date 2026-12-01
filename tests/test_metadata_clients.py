@@ -2,14 +2,81 @@
 coroutines keep running."""
 import asyncio
 import threading
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+
+import pytest
 
 from jellynouncer.config_models import JellyfinConfig, MetadataServicesConfig, TVDBConfig
 from jellynouncer.jellyfin_api import JellyfinAPI
 from jellynouncer.metadata_omdb import OMDbAPI
-from jellynouncer import metadata_services
+from jellynouncer import metadata_services, metadata_tvdb
 from jellynouncer.metadata_services import MetadataService
+from jellynouncer.metadata_tvdb import TVDB
 from jellynouncer.metadata_tmdb import TMDbAPI
+
+
+class TVDBAnswer:
+    """One answer of a stand-in TVDB server, used as the context manager session.request returns."""
+
+    def __init__(self, status, body=None, headers=None):
+        self.status, self.body, self.headers, self.content_type = status, body or {}, headers or {}, "application/json"
+
+    async def json(self):
+        return self.body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class TVDBServer:
+    """Answers TVDB requests in order and records each one's Authorization header."""
+
+    def __init__(self, *answers):
+        self.answers, self.authorizations, self.closed = list(answers), [], False
+
+    def request(self, method, url, **kwargs):
+        self.authorizations.append((kwargs.get("headers") or {}).get("Authorization"))
+        return self.answers.pop(0)
+
+
+def signed_in_tvdb(token, *answers):
+    tvdb = TVDB(api_key="key", pin="1234", max_retries=3)
+    tvdb.bearer_token, tvdb.token_expires_at = token, datetime.now(timezone.utc) + timedelta(days=1)
+    tvdb.session = TVDBServer(*answers)
+    return tvdb
+
+
+async def test_tvdb_logs_in_again_when_its_token_is_refused():
+    tvdb = signed_in_tvdb("stale", TVDBAnswer(401), TVDBAnswer(200, {"data": {"token": "fresh"}}),
+                          TVDBAnswer(200, {"data": {"id": 81189}}))
+
+    answer = await tvdb._make_request("GET", "/series/81189")
+
+    assert answer == {"data": {"id": 81189}}
+    assert tvdb.session.authorizations == ["Bearer stale", None, "Bearer fresh"]
+
+
+@pytest.mark.parametrize("retry_after, answered, waits", [("3600", False, []), ("1.5", True, [1.5])])
+async def test_tvdb_waits_out_a_short_rate_limit_and_not_a_long_one(monkeypatch, retry_after, answered, waits):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(metadata_tvdb, "asyncio", SimpleNamespace(sleep=sleep, TimeoutError=asyncio.TimeoutError))
+    tvdb = signed_in_tvdb("token", TVDBAnswer(429, headers={"Retry-After": retry_after}),
+                          TVDBAnswer(200, {"data": {"id": 81189}}))
+
+    if answered:
+        assert await tvdb._make_request("GET", "/series/81189") == {"data": {"id": 81189}}
+    else:
+        with pytest.raises(metadata_tvdb.TVDBRateLimitError):
+            await tvdb._make_request("GET", "/series/81189")
+    assert slept == waits
 
 
 def test_cached_ratings_expire_after_cache_duration_hours(monkeypatch):
@@ -27,12 +94,13 @@ def test_cached_ratings_expire_after_cache_duration_hours(monkeypatch):
 async def test_tvdb_logs_in_with_the_subscriber_pin_and_uses_its_own_settings():
     service = MetadataService(MetadataServicesConfig(
         tvdb=TVDBConfig(enabled=True, api_key="tvdb-key", subscriber_pin="1234"),
-        tvdb_cache_ttl_hours=12, request_timeout_seconds=7, retry_attempts=2))
+        tvdb_cache_ttl_hours=12, request_timeout_seconds=7, retry_attempts=2, rate_limit_wait_seconds=30))
 
     await service.initialize(None, None)
 
     client = service.tvdb_client
-    assert (client.pin, client.cache_ttl, client.timeout.total, client.max_retries) == ("1234", 12 * 3600, 7, 2)
+    assert (client.pin, client.cache_ttl, client.timeout.total, client.max_retries, client.max_rate_limit_wait) == (
+        "1234", 12 * 3600, 7, 2, 30)
 
 
 async def test_jellyfin_sees_the_configured_client_and_device(monkeypatch):

@@ -90,6 +90,7 @@ class MetadataService:
         self.tvdb_cache_ttl_hours = config.tvdb_cache_ttl_hours
         self.request_timeout = config.request_timeout_seconds
         self.retry_attempts = config.retry_attempts
+        self.rate_limit_wait_seconds = config.rate_limit_wait_seconds
 
         # Extract individual API service configurations
         self.omdb_config = config.omdb
@@ -156,7 +157,8 @@ class MetadataService:
                     pin=self.tvdb_config.subscriber_pin,
                     timeout=self.request_timeout,
                     max_retries=self.retry_attempts,
-                    cache_ttl=self.tvdb_cache_ttl_hours * 3600
+                    cache_ttl=self.tvdb_cache_ttl_hours * 3600,
+                    max_rate_limit_wait=self.rate_limit_wait_seconds
                 )
                 # TVDB manages its own session internally
                 self.logger.info("TVDb client initialized")

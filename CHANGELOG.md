@@ -70,6 +70,7 @@ What changed in each Jellynouncer release.
 - `GET /api/logs/recent` returns the web interface's log up to its `limit`.
 - TVDB logs in with the subscriber PIN, so a user-supported key works, and uses `tvdb_cache_ttl_hours`, `request_timeout_seconds` and `retry_attempts`.
 - Cached ratings expire after `cache_duration_hours`.
+- TVDB logs in again when it stops accepting its token, instead of failing every lookup until a restart, and a TVDB rate limit holds a notification for at most `rate_limit_wait_seconds`, 60 by default and set under Configuration → External APIs, where it could hold one for an hour. The TVDB subscriber PIN can be entered there too.
 - Jellyfin lists Jellynouncer under the configured client and device names.
 - The database is compacted every `database.vacuum_interval_hours`; it was weekly whatever the setting.
 - `TVDB_CACHE_TTL_HOURS` no longer stops the service at startup, `OMDB_API_KEY` and `TMDB_API_KEY` work on a configuration without a `metadata_services` section, and a TMDb key saved in the web interface is no longer replaced by the running one.

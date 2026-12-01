@@ -3,27 +3,24 @@
     "server_url": null,
     "api_key": null,
     "user_id": null,
-    "client_name": "JellyNotify-Discord-Webhook",
+    "client_name": "Jellynouncer-Discord-Webhook",
     "client_version": "1.0.0",
-    "device_name": "jellynotify-webhook-service",
-    "device_id": "jellynotify-discord-webhook-001"
+    "device_name": "jellynouncer-webhook-service",
+    "device_id": "jellynouncer-discord-webhook-001"
   },
   "metadata_services": {
     "enabled": true,
     "omdb": {
       "enabled": false,
-      "api_key": null,
-      "base_url": "http://www.omdbapi.com/"
+      "api_key": null
     },
     "tmdb": {
       "enabled": false,
-      "api_key": null,
-      "base_url": "https://api.themoviedb.org/3/"
+      "api_key": null
     },
     "tvdb": {
       "enabled": false,
       "api_key": null,
-      "base_url": "https://api4.thetvdb.com/v4/",
       "subscriber_pin": null
     },
     "cache_duration_hours": 168,
@@ -74,18 +71,6 @@
           "max_items": 25
         }
       }
-    },
-    "routing": {
-      "enabled": false,
-      "movie_types": ["Movie"],
-      "tv_types": ["Episode", "Season", "Series"],
-      "music_types": ["Audio", "MusicAlbum", "MusicArtist"],
-      "fallback_webhook": "default"
-    },
-    "rate_limit": {
-      "requests_per_period": 5,
-      "period_seconds": 2,
-      "channel_limit_per_minute": 30
     }
   },
   "database": {
@@ -126,25 +111,16 @@
     "filter_deletes": true
   },
   "server": {
-    "host": "0.0.0.0",
     "port": 1984,
     "log_level": "INFO",
     "run_mode": "all",
     "data_dir": "/app/data",
     "log_dir": "/app/logs",
-    "environment": "production",
-    "development_mode": false,
-    "show_docker_interfaces": false,
-    "allowed_hosts": [],
-    "force_color_output": true,
+    "force_color_output": false,
     "disable_color_output": false
   },
   "web_interface": {
-    "enabled": true,
     "port": 1985,
-    "host": "0.0.0.0",
-    "jwt_secret": null,
-    "auth_enabled": false,
     "ssl_enabled": false,
     "ssl_cert_path": null,
     "ssl_key_path": null,
@@ -161,10 +137,8 @@
     "backup_config": true,
     "backup_database": true,
     "backup_templates": true,
-    "backup_ssl": true,
-    "backup_logs": true,
-    "auto_backup_before_upgrade": true,
-    "notification_on_success": false,
-    "notification_on_failure": true
+    "backup_ssl": false,
+    "backup_logs": false,
+    "auto_backup_before_upgrade": true
   }
 }

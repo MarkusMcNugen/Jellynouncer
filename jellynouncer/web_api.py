@@ -53,9 +53,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from jellynouncer import __version__
-from jellynouncer.backup_manager import BackupManager, BackupPaths
+from jellynouncer.backup_manager import BackupManager, backup_paths
 from jellynouncer.config_models import (
-    ConfigurationValidator, HIDDEN, is_discord_webhook_url, is_placeholder, secret_slots, validation_error_summary
+    ConfigurationValidator, HIDDEN, drop_retired_settings, is_discord_webhook_url, is_placeholder, logging_settings,
+    secret_slots, validation_error_summary
 )
 from jellynouncer.database_manager import DatabaseManager
 from jellynouncer.jellyfin_api import JellyfinAPI
@@ -63,7 +64,7 @@ from jellynouncer.security_middleware import proxy_settings, setup_security_midd
 from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
 from jellynouncer.sync_progress import sync_rate
 from jellynouncer.utils import get_web_logger, setup_web_logging
-from jellynouncer.web_database import WebDatabaseManager
+from jellynouncer.web_database import WebDatabaseManager, web_database_path
 from jellynouncer.webhook_service import WebhookService
 
 from jellynouncer.jwt_secret import jwt_secret
@@ -75,20 +76,24 @@ from jellynouncer.template_files import (
 
 
 # Constants
-WEB_DB_PATH = "data/web_interface.db"
 # The configuration file, relative to the working directory: /app/config/config.json in the container
 CONFIG_FILE = Path("config/config.json")
-JWT_SECRET_KEY = jwt_secret()
 JWT_ALGORITHM = "HS256"
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES = 30
 JWT_REFRESH_TOKEN_EXPIRE_DAYS = 7
 
-# Determine log directory - use relative path for flexibility
-# Works both in Docker (/app/logs) and outside (./logs)
-LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
-if not os.path.exists(LOG_DIR):
-    # Fallback to current directory logs if parent doesn't exist
-    LOG_DIR = "logs"
+
+def signing_secret() -> str:
+    """The secret sign-in tokens are signed and checked with, read once the configuration has loaded:
+    JWT_SECRET_KEY, or the secret kept in server.data_dir. Raises RuntimeError before then."""
+    if web_service.jwt_secret_key is None:
+        raise RuntimeError("Sign-in tokens are unavailable until the configuration has loaded")
+    return web_service.jwt_secret_key
+
+
+def log_directory() -> Path:
+    """The log directory: server.log_dir, which LOG_DIR overrides."""
+    return Path(logging_settings(web_service.config)[1])
 
 
 def mask_config_secrets(config_dict: Dict[str, Any]) -> Dict[str, Any]:
@@ -106,14 +111,13 @@ LOG_FILE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.log(?:\.\d+)?$")
 
 
 def resolve_log_file(name: str) -> Path:
-    """The log file of that name in the log directory, or in ./logs or /app/logs. Raises ValueError for a
-    name that is not a plain log file name and for a log file that does not exist."""
+    """The log file of that name in the log directory. Raises ValueError for a name that is not a plain log file
+    name and for a log file that does not exist."""
     if not name or not LOG_FILE_NAME.match(name):
         raise ValueError(f"Invalid log file name: {name!r}")
-    for directory in (Path(LOG_DIR), Path("logs"), Path("/app/logs")):
-        candidate = directory / name
-        if candidate.is_file():
-            return candidate
+    candidate = log_directory() / name
+    if candidate.is_file():
+        return candidate
     raise ValueError(f"Log file {name} not found")
 
 # JWT token handler - auto_error=False to allow optional authentication
@@ -321,7 +325,7 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     
     logger.debug(f"Access token will expire at: {expire.isoformat()}")
     to_encode.update({"exp": expire.timestamp(), "type": "access"})
-    encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+    encoded_jwt = jwt.encode(to_encode, signing_secret(), algorithm=JWT_ALGORITHM)
     logger.debug(f"Access token created, length: {len(encoded_jwt)} chars")
     return encoded_jwt
 
@@ -334,7 +338,7 @@ def create_refresh_token(data: Dict[str, Any]) -> str:
     logger.debug(f"Refresh token will expire at: {expire.isoformat()}")
     # jti makes every refresh token distinct; the sessions table stores each one's digest under a unique key
     to_encode.update({"exp": expire.timestamp(), "type": "refresh", "jti": secrets.token_hex(16)})
-    encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+    encoded_jwt = jwt.encode(to_encode, signing_secret(), algorithm=JWT_ALGORITHM)
     logger.debug(f"Refresh token created, length: {len(encoded_jwt)} chars")
     return encoded_jwt
 
@@ -359,8 +363,8 @@ async def get_current_user_optional(credentials: Optional[HTTPAuthorizationCrede
     logger.debug(f"Validating JWT token (length: {len(token)} chars)")
     
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        
+        payload = jwt.decode(token, signing_secret(), algorithms=[JWT_ALGORITHM])
+
         token_type = payload.get("type")
         if token_type != "access":
             logger.debug(f"Invalid token type: {token_type}, expected 'access'")
@@ -395,8 +399,8 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Security(
     logger.debug(f"Validating required JWT token (length: {len(token)} chars)")
     
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        
+        payload = jwt.decode(token, signing_secret(), algorithms=[JWT_ALGORITHM])
+
         token_type = payload.get("type")
         if token_type != "access":
             logger.debug(f"Invalid token type: {token_type}, expected 'access'")
@@ -537,8 +541,10 @@ class WebInterfaceService:
         self._config_digest: Optional[str] = None  # SHA-256 of the config.json contents self.config was read from
         self.jellyfin = None  # Own Jellyfin client for web interface
         self.db = None  # Own database connection for web interface
-        self.web_db = WebDatabaseManager()
-        self.ssl_manager = SSLManager(WEB_DB_PATH)
+        # Opened in server.data_dir once the configuration has loaded
+        self.web_db: Optional[WebDatabaseManager] = None
+        self.ssl_manager: Optional[SSLManager] = None
+        self.jwt_secret_key: Optional[str] = None  # The secret sign-in tokens are signed with
         self.backup_manager = None  # Will be initialized after config is loaded
         self.stats_refresh: Optional[asyncio.Task] = None  # The running background refresh of the Jellyfin statistics
         self.periodic_refresh: Optional[asyncio.Task] = None  # The loop refreshing them every 30 minutes
@@ -550,41 +556,33 @@ class WebInterfaceService:
         else:
             self.logger.debug("No WebhookService - running in standalone mode")
         
-    async def initialize(self):
-        """Initialize the web interface service"""
-        self.logger.debug("Starting web interface service initialization")
-        
-        # Initialize database
-        self.logger.debug("Initializing web database...")
+    async def open_data_files(self) -> None:
+        """Opens what the web interface keeps in server.data_dir: the web database, the sign-in token secret, and
+        the SSL folder that certificate signing requests keep their keys in."""
+        data_dir = Path(self.config.server.data_dir)
+        self.web_db = WebDatabaseManager(web_database_path(data_dir))
         await self.web_db.initialize()
-        self.logger.debug("Web database initialized successfully")
-        
-        # Initialize SSL manager
-        self.logger.debug("Initializing SSL manager...")
+        self.jwt_secret_key = jwt_secret(data_dir)
+        self.ssl_manager = SSLManager(str(web_database_path(data_dir)), cert_dir=data_dir / "ssl")
         await self.ssl_manager.initialize()
-        self.logger.debug("SSL manager initialized successfully")
-        
+
+    async def initialize(self):
+        """Initialize the web interface service: the configuration, then the files it keeps in server.data_dir"""
+        self.logger.debug("Starting web interface service initialization")
+
         # Load configuration
         self.logger.debug("Loading configuration...")
         try:
             config_validator = ConfigurationValidator()
             self.config = config_validator.load_and_validate_config()
             self.logger.debug(f"Configuration loaded successfully from {config_validator.config_path if hasattr(config_validator, 'config_path') else 'default path'}")
-            
-            # Signing requests keep their keys beside the other SSL files in the data directory
-            self.ssl_manager = SSLManager(WEB_DB_PATH, cert_dir=Path(self.config.server.data_dir) / "ssl")
-            await self.ssl_manager.initialize()
-            
+
+            self.logger.debug("Opening the web database, the token secret and the SSL folder...")
+            await self.open_data_files()
+
             # Initialize backup manager with config
             self.logger.debug("Initializing backup manager...")
-            self.backup_manager = BackupManager(self.config.backup, BackupPaths(
-                config_dir=Path("config"),
-                database=Path(self.config.database.path),
-                web_database=Path(WEB_DB_PATH),
-                templates_dir=Path(self.config.templates.directory),
-                ssl_dir=Path(self.config.server.data_dir) / "ssl",
-                logs_dir=Path(self.config.server.log_dir),
-            ))
+            self.backup_manager = BackupManager(self.config.backup, backup_paths(self.config))
             await self.backup_manager.start_scheduler()
             self.logger.debug("Backup manager initialized and scheduler started")
             
@@ -823,14 +821,12 @@ class WebInterfaceService:
             memory = psutil.virtual_memory()
             stats["system_health"]["memory_usage"] = memory.percent
             
-            # Disk usage for data directory
-            data_dir = Path("data")
-            if data_dir.exists():
-                disk = psutil.disk_usage(str(data_dir))
-                stats["system_health"]["disk_usage"] = disk.percent
-                
-                # Database size
-                db_path = data_dir / "jellynouncer.db"
+            # Disk usage of the data directory, and the size of the library database
+            if self.config is not None:
+                data_dir = Path(self.config.server.data_dir)
+                if data_dir.exists():
+                    stats["system_health"]["disk_usage"] = psutil.disk_usage(str(data_dir)).percent
+                db_path = Path(self.config.database.path)
                 if db_path.exists():
                     stats["system_health"]["database_size_mb"] = round(db_path.stat().st_size / (1024 * 1024), 2)
             
@@ -1088,11 +1084,13 @@ class WebInterfaceService:
             with open(config_path, 'r') as f:
                 config_data = json.load(f)
             
-            # Update the value; a secret sent back as the placeholder keeps its stored value
+            # Update the value; a secret sent back as the placeholder keeps its stored value. The saved file keeps no
+            # retired setting.
             if section not in config_data:
                 config_data[section] = {}
             if not is_placeholder(value):
                 config_data[section][key] = value
+            drop_retired_settings(config_data)
 
             # Validate the configuration as the application will run it
             validated_config = ConfigurationValidator().validate_config_data(config_data)
@@ -1244,32 +1242,44 @@ class WebInterfaceService:
 # Global service instance
 web_service = WebInterfaceService()
 
+
+def hsts_header() -> Optional[str]:
+    """The Strict-Transport-Security value of an HTTPS response: max-age=ssl.hsts_max_age while ssl.hsts_enabled is
+    on, and none while it is off or before the configuration has loaded. A save on the Configuration page applies
+    to the next response."""
+    config = web_service.config
+    if config is None or not config.ssl.hsts_enabled:
+        return None
+    return f"max-age={config.ssl.hsts_max_age}"
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     """Manage application lifecycle"""
-    # Initialize logging first (with colors)
-    log_level = os.environ.get("LOG_LEVEL", "INFO")
-    log_dir = os.environ.get("LOG_DIR", "/app/logs")
-    if not os.path.exists('/.dockerenv'):
-        log_dir = "logs"
-    
+    # Initialize logging first (with colors): server.log_level and server.log_dir, which LOG_LEVEL and LOG_DIR
+    # override; those variables or the defaults when the configuration does not load
+    try:
+        log_config = ConfigurationValidator().load_and_validate_config()
+    except SystemExit:
+        log_config = None
+    log_level, log_dir = logging_settings(log_config)
+
     setup_web_logging(log_level, log_dir)
-    
+
     # Re-get the logger to ensure it has the colored formatter for web
     global logger
     logger = get_web_logger("jellynouncer.web_api")
-    
+
     # Startup
     logger.info("=" * 60)
     logger.info("Starting Jellynouncer Web Interface...")
     logger.info("=" * 60)
-    
+
     logger.debug(f"Environment variables:")
-    logger.debug(f"  LOG_LEVEL: {log_level}")
-    logger.debug(f"  LOG_DIR: {log_dir}")
+    logger.debug(f"  Log level: {log_level}")
+    logger.debug(f"  Log directory: {log_dir}")
     logger.debug(f"  WEB_PORT: {os.environ.get('WEB_PORT', '1985')}")
     logger.debug(f"  JELLYNOUNCER_RUN_MODE: {os.environ.get('JELLYNOUNCER_RUN_MODE', 'all')}")
-    logger.debug(f"  JWT_SECRET_KEY: {'SET' if JWT_SECRET_KEY else 'NOT SET'} (length: {len(JWT_SECRET_KEY)} chars)")
+    logger.debug(f"  JWT_SECRET_KEY: {'SET' if os.environ.get('JWT_SECRET_KEY', '').strip() else 'NOT SET'}")
     logger.debug(f"  Working directory: {os.getcwd()}")
     logger.debug(f"  Python version: {sys.version}")
     
@@ -1341,7 +1351,7 @@ security_config = {
     "max_auth_attempts": 5,
     "ban_duration": 30,
     "exempt_paths": ["/webhook", "/health", "/api/health", "/api/auth/status", "/api/overview", "/api/config"],
-    "enable_hsts": True,
+    "hsts_header": hsts_header,
     "enable_csp": True
 }
 setup_security_middleware(app, security_config)
@@ -1880,9 +1890,10 @@ async def update_full_config(
             for field in SECURITY_SETTING_FIELDS:
                 sent_web_interface.pop(field, None)
 
-        # Merge the configurations
+        # Merge the configurations; the saved file keeps no retired setting
         merged_config = merge_configs(current_config, config_data)
-        
+        drop_retired_settings(merged_config)
+
         # Validate the configuration as the application will run it
         validated_config = ConfigurationValidator().validate_config_data(merged_config)
         
@@ -2222,24 +2233,12 @@ async def restore_template(name: str, current_user: Optional[Dict] = Depends(che
 
 @app.get("/api/logs/files")
 async def get_log_files(current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Get list of available log files"""
+    """The log files in the log directory, the current ones before the rotated ones"""
     try:
-        log_path = Path(LOG_DIR)
-        
-        # Try alternative paths if default doesn't exist
-        if not log_path.exists():
-            alt_paths = [
-                Path("logs"),
-                Path("/app/logs"),
-                Path("../logs")
-            ]
-            for alt_path in alt_paths:
-                if alt_path.exists():
-                    log_path = alt_path
-                    break
-            else:
-                return {"files": []}
-        
+        log_path = log_directory()
+        if not log_path.is_dir():
+            return {"files": []}
+
         # Get all .log files in the directory, including rotated files
         log_files = []
         # Match .log files and rotated files like .log.1, .log.2, etc.

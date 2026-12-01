@@ -89,10 +89,10 @@ import uvicorn
 
 # Import our custom modules
 from jellynouncer import __version__
-from jellynouncer.web_database import WebDatabaseManager
+from jellynouncer.web_database import WebDatabaseManager, web_database_path
 from jellynouncer.webhook_models import WebhookPayload
 from jellynouncer.webhook_service import WebhookService
-from jellynouncer.config_models import ConfigurationValidator
+from jellynouncer.config_models import ConfigurationValidator, logging_settings
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
 from jellynouncer.security_middleware import proxy_settings
@@ -138,7 +138,7 @@ async def lifespan(app_instance: FastAPI):
         All code after the `yield` statement runs during application shutdown.
         This ensures proper resource cleanup even if the application crashes.
     """
-    global webhook_service
+    global webhook_service, webhook_auth_db
 
     # Initialize logger early so it's available in exception handlers
     logger = None
@@ -150,27 +150,18 @@ async def lifespan(app_instance: FastAPI):
         # Initialize logging first so we can log any errors during startup
         # The setup_logging function creates both console and file handlers
 
-        # This ensures environment variables can override config file settings
-        validator = ConfigurationValidator()
+        # server.log_level and server.log_dir, which LOG_LEVEL and LOG_DIR override; those variables or the defaults
+        # when the configuration does not load
         app_config = None
-        app_log_level = "INFO"  # Default fallback
-
         try:
-            # Try to load full configuration
-            app_config = validator.load_and_validate_config()
-            app_log_level = app_config.server.log_level
-        except Exception as config_load_error:
-            # If config loading fails, fall back to environment variable or default
-            app_log_level = os.getenv("LOG_LEVEL", app_config.server.log_level if app_config else "INFO")
+            app_config = ConfigurationValidator().load_and_validate_config()
+        except SystemExit as config_load_error:
             # Use print since logging isn't set up yet
-            print(f"Warning: Could not load config for log level, using {app_log_level}: {config_load_error}")
+            print(f"Warning: Could not load the configuration for the log settings: {config_load_error}")
+        app_log_level, app_log_dir = logging_settings(app_config)
 
-        # Initialize logging with the determined log level
         # The setup_logging function creates both console and file handlers
-        logger = setup_logging(
-            log_level=app_log_level,
-            log_dir=os.getenv("LOG_DIR", app_config.server.log_dir if app_config else "/app/logs")
-        )
+        logger = setup_logging(log_level=app_log_level, log_dir=app_log_dir)
         logger.info("Starting Jellynouncer service initialization...")
         # Log which source provided the log level for debugging
         logger.debug(f"Log level '{app_log_level}' determined from configuration system")
@@ -179,6 +170,7 @@ async def lifespan(app_instance: FastAPI):
         # This handles all the complex business logic and integrations
         webhook_service = WebhookService()
         await webhook_service.initialize()
+        webhook_auth_db = WebDatabaseManager(web_database_path(webhook_service.config.server.data_dir))
 
         # Start background tasks for maintenance and monitoring
         # These tasks run continuously to sync with Jellyfin and maintain the database
@@ -249,8 +241,9 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# The web interface's database, which holds the webhook authentication setting and the webhook API keys
-webhook_auth_db = WebDatabaseManager()
+# The web interface's database, which holds the webhook authentication setting and the webhook API keys: the one in
+# server.data_dir, opened once the configuration has loaded
+webhook_auth_db: Optional[WebDatabaseManager] = None
 
 
 def listener_port(config_path: str = "/app/config/config.json") -> int:
@@ -908,14 +901,14 @@ if __name__ == "__main__":
     # Get configuration from config file with environment variable overrides
     if config:
         # Use config values with environment variable overrides (environment takes priority)
-        host = os.getenv("HOST", config.server.host)
+        host = "0.0.0.0"
         port = int(os.getenv("PORT", str(config.server.port)))
         # Convert log_level to lowercase for uvicorn
         log_level = os.getenv("LOG_LEVEL", config.server.log_level).lower()
         print(f"Using server config: {host}:{port}, log_level={log_level}")
     else:
         # Fallback to environment variables with hardcoded defaults
-        host = os.getenv("HOST", "0.0.0.0")  # Listen on all interfaces
+        host = "0.0.0.0"  # Listen on all interfaces
         port = int(os.getenv("PORT", 1984))  # Standard webhook port
         log_level = os.getenv("LOG_LEVEL", "info").lower()
         print(f"Using fallback config: {host}:{port}, log_level={log_level}")

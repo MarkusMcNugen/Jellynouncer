@@ -41,7 +41,7 @@ from .change_detector import ChangeDetector
 from .utils import get_logger
 from .sync_progress import SyncProgressDisplay, sync_progress_line
 from .template_files import refresh_unmodified_templates
-from .web_database import WebDatabaseManager
+from .web_database import WebDatabaseManager, web_database_path
 
 # The Jellyfin Webhook plugin's notification types that change a library; None is a payload from a template
 # that sends no NotificationType, handled as an addition
@@ -307,7 +307,8 @@ class WebhookService:
                 except OSError as e:
                     self.logger.warning(f"Could not update unedited templates: {e}")
                 self.discord = DiscordNotifier(self.config.discord)
-                await self.discord.initialize(session, self.config.jellyfin, self.config.templates, self.config.notifications)
+                await self.discord.initialize(session, self.config.jellyfin, self.config.templates, self.config.notifications,
+                                              data_dir=self.config.server.data_dir)
                 self.logger.info("Discord notification manager initialized")
             except Exception as e:
                 self.logger.error(f"Discord manager initialization failed: {e}")
@@ -338,8 +339,7 @@ class WebhookService:
             # Step 7: Initialize web database for stats tracking (non-critical)
             self.logger.debug("Initializing web database for statistics...")
             try:
-                self.web_db = WebDatabaseManager()
-                await self.web_db.initialize()
+                await self.open_web_database()
                 self.logger.info("Web database initialized for statistics tracking")
             except Exception as e:
                 self.logger.warning(f"Web database initialization failed: {e}")
@@ -361,6 +361,12 @@ class WebhookService:
         except Exception as e:
             self.logger.error(f"Unexpected error during initialization: {e}", exc_info=True)
             raise SystemExit(f"Service initialization failed: {e}")
+
+    async def open_web_database(self) -> None:
+        """Opens the web database in server.data_dir, the one the web interface keeps, for the notification history
+        and the statistics."""
+        self.web_db = WebDatabaseManager(web_database_path(self.config.server.data_dir))
+        await self.web_db.initialize()
 
     def _config_digest(self) -> Optional[str]:
         """The SHA-256 of the configuration file's contents, or None when there is no such file."""

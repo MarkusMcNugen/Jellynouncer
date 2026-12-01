@@ -55,10 +55,10 @@ const Config = () => {
       server_url: '',
       api_key: '',
       user_id: '',
-      client_name: 'JellyNotify-Discord-Webhook',
+      client_name: 'Jellynouncer-Discord-Webhook',
       client_version: '1.0.0',
-      device_name: 'jellynotify-webhook-service',
-      device_id: 'jellynotify-discord-webhook-001',
+      device_name: 'jellynouncer-webhook-service',
+      device_id: 'jellynouncer-discord-webhook-001',
     },
     discord: {
       webhooks: {
@@ -66,18 +66,6 @@ const Config = () => {
         movies: { url: '', name: 'Movies', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
         tv: { url: '', name: 'TV Shows', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
         music: { url: '', name: 'Music', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
-      },
-      routing: {
-        enabled: false,
-        movie_types: ['Movie'],
-        tv_types: ['Episode', 'Season', 'Series'],
-        music_types: ['Audio', 'MusicAlbum', 'MusicArtist'],
-        fallback_webhook: 'default',
-      },
-      rate_limit: {
-        requests_per_period: 5,
-        period_seconds: 2,
-        channel_limit_per_minute: 30,
       },
     },
     notifications: {
@@ -102,9 +90,9 @@ const Config = () => {
     },
     metadata_services: {
       enabled: true,
-      omdb: { enabled: false, api_key: '', base_url: 'https://www.omdbapi.com/' },
-      tmdb: { enabled: false, api_key: '', base_url: 'https://api.themoviedb.org/3/' },
-      tvdb: { enabled: false, api_key: '', base_url: 'https://api4.thetvdb.com/v4/', subscriber_pin: null },
+      omdb: { enabled: false, api_key: '' },
+      tmdb: { enabled: false, api_key: '' },
+      tvdb: { enabled: false, api_key: '', subscriber_pin: null },
       cache_duration_hours: 168,
       tvdb_cache_ttl_hours: 24,
       request_timeout_seconds: 10,
@@ -112,31 +100,26 @@ const Config = () => {
       rate_limit_wait_seconds: 60,
     },
     server: {
-      host: '0.0.0.0',
       port: 1984,
       log_level: 'INFO',
       run_mode: 'all',
       data_dir: '/app/data',
       log_dir: '/app/logs',
-      environment: 'production',
-      development_mode: false,
-      show_docker_interfaces: false,
-      allowed_hosts: [],
       force_color_output: false,
       disable_color_output: false,
     },
     web_interface: {
-      enabled: true,
       port: 1985,
-      host: '0.0.0.0',
-      jwt_secret: null,
       auth_enabled: false,
-      username: null,
-      password: null,
+      require_webhook_auth: false,
       ssl_enabled: false,
       ssl_cert_path: null,
       ssl_key_path: null,
       ssl_port: 9000,
+    },
+    ssl: {
+      hsts_enabled: false,
+      hsts_max_age: 31536000,
     },
     database: {
       path: '/app/data/jellyfin_items.db',
@@ -209,7 +192,6 @@ const Config = () => {
         },
         discord: {
           hasDefaultWebhook: !!configData?.discord?.webhooks?.default?.url,  // Only log existence
-          routingEnabled: configData?.discord?.routing?.enabled,
           webhookCount: Object.keys(configData?.discord?.webhooks || {}).length
         },
         metadata: {
@@ -220,8 +202,7 @@ const Config = () => {
         },
         security: {
           authEnabled: configData?.web_interface?.auth_enabled,
-          sslEnabled: configData?.web_interface?.ssl_enabled,
-          hasJwtSecret: !!configData?.web_interface?.jwt_secret  // Only log existence
+          sslEnabled: configData?.web_interface?.ssl_enabled
         }
       });
     } catch (err) {
@@ -339,16 +320,6 @@ const Config = () => {
       }
       return newConfig;
     });
-  };
-
-  const handleArrayChange = (section, key, value) => {
-    setConfig(prev => ({
-      ...prev,
-      [section]: {
-        ...prev[section],
-        [key]: value.split(',').map(v => v.trim()).filter(v => v),
-      },
-    }));
   };
 
   const handleWebhookChange = (webhookType, field, value, subfield = null) => {
@@ -933,45 +904,8 @@ const Config = () => {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <LabelWithTooltip 
-                    label="Host" 
-                    tooltip={configDescriptions.server.host}
-                    className="block"
-                  />
-                  <input
-                    type="text"
-                    value={config.server.host}
-                    onChange={(e) => handleInputChange('server', 'host', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                  {config.server.host === '0.0.0.0' && (
-                    <div className="mt-2 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md p-3">
-                      <div className="flex">
-                        <div className="flex-shrink-0">
-                          <svg className="h-5 w-5 text-yellow-400" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
-                          </svg>
-                        </div>
-                        <div className="ml-3">
-                          <h3 className="text-sm font-medium text-yellow-800 dark:text-yellow-300">
-                            Security Notice
-                          </h3>
-                          <div className="mt-1 text-sm text-yellow-700 dark:text-yellow-400">
-                            <p>Setting host to <code>0.0.0.0</code> makes the webhook service accessible from all network interfaces.</p>
-                            <ul className="list-disc list-inside mt-1">
-                              <li>For local-only access, use <code>127.0.0.1</code></li>
-                              <li>Ensure proper firewall configuration when using <code>0.0.0.0</code></li>
-                              <li>Docker containers typically require <code>0.0.0.0</code> for external access</li>
-                            </ul>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <LabelWithTooltip 
-                    label="Port" 
+                  <LabelWithTooltip
+                    label="Port"
                     tooltip={configDescriptions.server.port}
                     className="block"
                   />
@@ -1036,54 +970,9 @@ const Config = () => {
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Environment
-                  </label>
-                  <select
-                    value={config.server.environment}
-                    onChange={(e) => handleInputChange('server', 'environment', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  >
-                    <option value="production">Production</option>
-                    <option value="development">Development</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Allowed Hosts (comma-separated)
-                  </label>
-                  <input
-                    type="text"
-                    value={config.server.allowed_hosts?.join(', ') || ''}
-                    onChange={(e) => handleArrayChange('server', 'allowed_hosts', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    placeholder="Leave empty to allow all"
-                  />
-                </div>
               </div>
 
               <div className="space-y-2">
-                <label className="inline-flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={config.server.development_mode}
-                    onChange={(e) => handleInputChange('server', 'development_mode', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Development Mode </span>
-                  <Tooltip text={configDescriptions.server.development_mode} />
-                </label>
-                <label className="inline-flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={config.server.show_docker_interfaces}
-                    onChange={(e) => handleInputChange('server', 'show_docker_interfaces', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Show Docker Interfaces </span>
-                  <Tooltip text={configDescriptions.server.show_docker_interfaces} />
-                </label>
                 <label className="inline-flex items-center">
                   <input
                     type="checkbox"
@@ -1112,20 +1001,6 @@ const Config = () => {
           {activeTab === 'web_interface' && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.web_interface.enabled}
-                      onChange={(e) => handleInputChange('web_interface', 'enabled', e.target.checked)}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Enable Web Interface
-                    </span> 
-                    <Tooltip text={configDescriptions.web_interface.enabled} />
-                  </label>
-                </div>
                 <div>
                   <label className="inline-flex items-center">
                     <input
@@ -1202,41 +1077,6 @@ const Config = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Host
-                  </label>
-                  <input
-                    type="text"
-                    value={config.web_interface.host}
-                    onChange={(e) => handleInputChange('web_interface', 'host', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                  {config.web_interface.host === '0.0.0.0' && (
-                    <div className="mt-2 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md p-3">
-                      <div className="flex">
-                        <div className="flex-shrink-0">
-                          <svg className="h-5 w-5 text-yellow-400" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clipRule="evenodd" />
-                          </svg>
-                        </div>
-                        <div className="ml-3">
-                          <h3 className="text-sm font-medium text-yellow-800 dark:text-yellow-300">
-                            Security Notice
-                          </h3>
-                          <div className="mt-1 text-sm text-yellow-700 dark:text-yellow-400">
-                            <p>Setting host to <code>0.0.0.0</code> makes the service accessible from all network interfaces.</p>
-                            <ul className="list-disc list-inside mt-1">
-                              <li>For local-only access, use <code>127.0.0.1</code></li>
-                              <li>Ensure proper firewall configuration when using <code>0.0.0.0</code></li>
-                              <li>Docker containers typically require <code>0.0.0.0</code> for external access</li>
-                            </ul>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                     Port
                   </label>
                   <input
@@ -1244,44 +1084,6 @@ const Config = () => {
                     value={config.web_interface.port}
                     onChange={(e) => handleInputChange('web_interface', 'port', parseInt(e.target.value))}
                     className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                {config.web_interface.auth_enabled && (
-                  <>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Username
-                      </label>
-                      <input
-                        type="text"
-                        value={config.web_interface.username || ''}
-                        onChange={(e) => handleInputChange('web_interface', 'username', e.target.value)}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Password
-                      </label>
-                      <input
-                        type="password"
-                        value={config.web_interface.password || ''}
-                        onChange={(e) => handleInputChange('web_interface', 'password', e.target.value)}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      />
-                    </div>
-                  </>
-                )}
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    JWT Secret
-                  </label>
-                  <input
-                    type="password"
-                    value={config.web_interface.jwt_secret || ''}
-                    onChange={(e) => handleInputChange('web_interface', 'jwt_secret', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    placeholder="Auto-generated if empty"
                   />
                 </div>
               </div>
@@ -1406,9 +1208,41 @@ const Config = () => {
                   />
                   <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
                     Enable SSL/HTTPS
-                  </span> 
+                  </span>
                   <Tooltip text={configDescriptions.ssl.enabled} />
                 </label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="inline-flex items-center">
+                    <input
+                      type="checkbox"
+                      checked={config.ssl?.hsts_enabled || false}
+                      onChange={(e) => handleInputChange('ssl', 'hsts_enabled', e.target.checked)}
+                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
+                    />
+                    <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+                      Send HSTS over HTTPS
+                    </span>
+                    <Tooltip text={configDescriptions.ssl.hsts_enabled} />
+                  </label>
+                </div>
+                <div>
+                  <LabelWithTooltip
+                    label="HSTS max-age (seconds)"
+                    tooltip={configDescriptions.ssl.hsts_max_age}
+                    className="block"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={config.ssl?.hsts_max_age ?? 31536000}
+                    disabled={!config.ssl?.hsts_enabled}
+                    onChange={(e) => handleInputChange('ssl', 'hsts_max_age', Number(e.target.value))}
+                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm disabled:opacity-50"
+                  />
+                </div>
               </div>
 
               {config.web_interface.ssl_enabled && (

@@ -17,7 +17,7 @@ Every setting Jellynouncer reads, where it reads it from, and when a change take
 - [web_interface and ssl](#web_interface-and-ssl)
 - [backup](#backup)
 - [Environment variables](#environment-variables)
-- [Settings that are not read](#settings-that-are-not-read)
+- [Retired settings](#retired-settings)
 - [Sign-in and webhook authentication](#sign-in-and-webhook-authentication)
 - [Examples](#examples)
 - [Troubleshooting](#troubleshooting)
@@ -32,7 +32,7 @@ Settings are read from three places, each overriding the one before it:
 2. `/app/config/config.json`, which the container copies from its defaults on first start when the file is missing;
 3. environment variables, listed [below](#environment-variables).
 
-The web interface edits `config.json`. A save is validated as the services will run it, and refused with the reasons when it does not validate. The webhook service applies saved settings before it handles its next webhook, without a restart; the `server`, `web_interface` and `ssl` settings and the database location take effect at the next start, and the log names the ones that changed.
+The web interface edits `config.json`. A save is validated as the services will run it, and refused with the reasons when it does not validate. The webhook service applies saved settings before it handles its next webhook, without a restart; the `server`, `web_interface` and `ssl` settings and the database location take effect at the next start, and the log names the ones that changed. HSTS is the exception: the web interface sends it as saved from its next response.
 
 An environment variable wins every time the configuration is read, so a setting that has one keeps the variable's value whatever `config.json` or the web interface says: change it in the environment instead.
 
@@ -105,7 +105,7 @@ With grouping on, a webhook collects its new and upgraded items and sends them a
 
 `by_event`, `event_type`, `by_type`, `content_type`, `grouped` and `both` are accepted as other names for these modes.
 
-`discord.routing` and `discord.rate_limit` are accepted but not read: routing follows the webhooks above, and sends follow the limits Discord itself reports.
+Sends wait out the rate limits Discord answers with.
 
 ## notifications
 
@@ -183,10 +183,10 @@ A service is used when it is enabled and has a key. Keys come from [omdbapi.com]
 | Setting | Default | Meaning |
 |---|---|---|
 | `port` | `1984` | the webhook service's port in the container. Set `PORT` instead to move it, which the image's health check follows |
-| `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process |
 | `run_mode` | `all` | `all`, `webhook` or `web`: which services run. Set `JELLYNOUNCER_RUN_MODE` instead for a single-service container, which the image's health check follows |
-| `data_dir` | `/app/data` | where the initial-sync marker and HTTPS certificates are kept. The web database, the sign-in secret and the template cache follow the `DATA_DIR` environment variable, `/app/data` by default; keep the two the same |
-| `log_dir` | `/app/logs` | the webhook service's log directory when `LOG_DIR` is not set; the launcher and the web interface use `LOG_DIR` or `/app/logs`, so set `LOG_DIR` to move every log |
+| `data_dir` | `/app/data` | where the web database, the sign-in secret, the template cache, the initial-sync marker, the HTTPS files and the record of the version that last started are kept |
+| `log_dir` | `/app/logs` | where the launcher, the webhook service and the web interface write their logs, and where the log viewer reads them |
 | `force_color_output`, `disable_color_output` | `false`, `false` | colored log lines on or off; `FORCE_COLOR` and `NO_COLOR` do the same |
 
 ## web_interface and ssl
@@ -201,8 +201,9 @@ The web interface listens over HTTP on `web_interface.port`, 1985 by default. HT
 | `ssl.pfx_password` | none | the password of a PFX bundle given as `cert_path` |
 | `ssl.port` | `9000` | the HTTPS port |
 | `web_interface.ssl_enabled`, `ssl_cert_path`, `ssl_key_path`, `ssl_port` | `false`, none, none, `9000` | the same for a PEM pair, as Configuration → SSL/Security sets them when a certificate is uploaded or generated |
+| `ssl.hsts_enabled`, `ssl.hsts_max_age` | `false`, `31536000` | send `Strict-Transport-Security: max-age=<seconds>` on HTTPS responses, telling browsers to use only HTTPS for that long; `0` tells them to forget it. Set under Configuration → SSL/Security. Leave it off with a self-signed certificate: a browser that has seen it refuses to let anyone past that certificate's warning |
 
-These take effect at the next start. When the certificate and key cannot be loaded, the web interface stays on HTTP on `web_interface.port` and logs why.
+These take effect at the next start, HSTS from the next response. When the certificate and key cannot be loaded, the web interface stays on HTTP on `web_interface.port` and logs why.
 
 ## backup
 
@@ -217,6 +218,7 @@ The web interface's Backups page edits these, and they apply as they are saved.
 | `compress` | `true` | write `.tar.gz` archives instead of folders |
 | `backup_config`, `backup_database`, `backup_templates`, `backup_ssl`, `backup_logs` | `true`, `true`, `true`, `false`, `false` | what a backup holds |
 | `backup_dir` | `data/backups` | where backups are written |
+| `auto_backup_before_upgrade` | `true` | on the first start of a new version, back up what the settings above include before either service opens a database. A new install has nothing to back up, and a backup that fails is logged while the start goes on |
 
 ## Environment variables
 
@@ -234,7 +236,7 @@ The web interface's Backups page edits these, and they apply as they are saved.
 | `DATABASE_PATH`, `DATABASE_WAL_MODE` | `database.path`, `wal_mode` |
 | `PORT`, `LOG_LEVEL` | `server.port`, `log_level` |
 | `JELLYNOUNCER_RUN_MODE` | `server.run_mode` |
-| `LOG_DIR` | `server.log_dir` |
+| `DATA_DIR`, `LOG_DIR` | `server.data_dir`, `log_dir` |
 | `BACKUP_ENABLED`, `BACKUP_DIR`, `BACKUP_SCHEDULE`, `BACKUP_TIME` | `backup.enabled`, `backup_dir`, `schedule`, `backup_time` |
 | `BACKUP_RETENTION_DAYS`, `BACKUP_MAX_COUNT`, `BACKUP_COMPRESS` | `backup.retention_days`, `max_backups`, `compress` |
 | `BACKUP_INCLUDE_CONFIG`, `BACKUP_INCLUDE_DATABASE`, `BACKUP_INCLUDE_TEMPLATES`, `BACKUP_INCLUDE_SSL`, `BACKUP_INCLUDE_LOGS` | `backup.backup_config`, `backup_database`, `backup_templates`, `backup_ssl`, `backup_logs` |
@@ -245,28 +247,26 @@ These set something other than a `config.json` setting:
 |---|---|
 | `JWT_SECRET_KEY` | the secret that signs sign-in tokens; when unset, one is generated once and kept in the data directory |
 | `FORWARDED_ALLOW_IPS` | the proxy addresses trusted for `X-Forwarded-*` headers, as addresses or CIDR ranges separated by commas; loopback and the private ranges by default |
-| `DATA_DIR` | the data directory of the web database, the sign-in secret and the template cache, `/app/data` by default |
 | `PUID`, `PGID`, `TZ` | the user and group the services run as, and the time zone |
 | `NO_COLOR`, `FORCE_COLOR` | log colors off or on |
 | `DEBUG` | `true` turns on the container entrypoint's own debug messages |
 
 </details>
 
-## Settings that are not read
+## Retired settings
 
-These are accepted, so a `config.json` that has them still validates, and change nothing:
+Jellynouncer no longer reads these. A `config.json` that still holds them loads; the log names them once, and saving the Configuration page removes them from the file. The `HOST` environment variable is ignored too.
 
 | Setting | Instead |
 |---|---|
-| `discord.routing`, `discord.rate_limit` | routing follows the enabled webhooks; sends follow Discord's own limits |
+| `discord.routing`, `discord.rate_limit` | a notification goes to the enabled webhook for its kind; sends wait out Discord's own rate limits |
 | `web_interface.enabled`, `web_interface.host`, `server.host` | the run mode decides what runs; both services listen on every interface |
-| `web_interface.auth_enabled` | sign-in is kept in the web database, as below |
+| `web_interface.auth_enabled`, `web_interface.username`, `web_interface.password` | sign-in and the accounts are kept in the web database, as below |
 | `web_interface.jwt_secret` | `JWT_SECRET_KEY`, or the generated secret |
-| `web_interface.username`, `web_interface.password` | accounts are kept in the web database |
-| `ssl.force_https`, `ssl.hsts_enabled`, `ssl.hsts_max_age` | HTTPS responses always carry HSTS for a year |
-| `omdb.base_url`, `tmdb.base_url`, `tvdb.base_url`, `tvdb.access_mode` | each client uses its own address; TVDB logs in with a PIN when one is set |
+| `ssl.force_https` | with HTTPS on, the web interface serves HTTPS only |
+| `omdb.base_url`, `tmdb.base_url`, `tvdb.base_url`, `tvdb.access_mode` | each client uses its service's own address; TVDB logs in with the PIN when one is set |
 | `server.environment`, `server.development_mode`, `server.show_docker_interfaces`, `server.allowed_hosts` | the environment variables `JELLYNOUNCER_DEV_MODE`, `JELLYNOUNCER_DISPLAY_DOCKER`, and `JELLYNOUNCER_ALLOWED_HOSTS` with `JELLYNOUNCER_PRODUCTION` set |
-| `backup.auto_backup_before_upgrade`, `backup.notification_on_success`, `backup.notification_on_failure` | a restore always backs up the current state first |
+| `backup.notification_on_success`, `backup.notification_on_failure` | backups are reported in the log and listed on the Backups page |
 
 ## Sign-in and webhook authentication
 

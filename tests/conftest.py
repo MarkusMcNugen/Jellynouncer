@@ -12,8 +12,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Modules that keep state under DATA_DIR at import (web_api's JWT secret) write to a temporary folder.
+# Data and logs, which DATA_DIR and LOG_DIR place, go to temporary folders, the web logger's own setup at import
+# among them.
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="jellynouncer-tests-")
+os.environ["LOG_DIR"] = tempfile.mkdtemp(prefix="jellynouncer-test-logs-")
 os.environ.pop("JWT_SECRET_KEY", None)
 
 from jellynouncer.change_detector import ChangeDetector  # noqa: E402
@@ -56,6 +58,14 @@ class FakeDiscord:
     async def send_notification(self, item, action, changes=None, metadata=None):
         self.sent.append((action, item.name, changes))
         return {"success": True, "webhook_url": None, "webhook_name": self.webhook_name}
+
+
+@pytest.fixture(autouse=True)
+def signing_secret(monkeypatch):
+    """The web interface signs sign-in tokens with a fixed secret, as it does once it has loaded its
+    configuration."""
+    from jellynouncer import web_api
+    monkeypatch.setattr(web_api.web_service, "jwt_secret_key", "test-signing-secret")
 
 
 @pytest.fixture

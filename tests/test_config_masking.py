@@ -13,11 +13,10 @@ from jellynouncer.config_models import HIDDEN, ConfigurationValidator, is_placeh
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBHOOK = "https://discord.com/api/webhooks/1/stored-token"
-SECRET_VALUES = ("jf-key", "stored-token", "omdb-key", "tvdb-key", "tvdb-pin", "jwt-secret", "web-password",
-                 "pfx-password")
+SECRET_VALUES = ("jf-key", "stored-token", "omdb-key", "tvdb-key", "tvdb-pin", "pfx-password")
 ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL",
                  "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV", "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY",
-                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "HOST", "PORT")
+                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "PORT")
 
 
 def stored_config(tmp_path):
@@ -27,7 +26,6 @@ def stored_config(tmp_path):
     config["discord"]["webhooks"]["default"]["url"] = WEBHOOK
     config["metadata_services"]["omdb"]["api_key"] = "omdb-key"
     config["metadata_services"]["tvdb"].update(api_key="tvdb-key", subscriber_pin="tvdb-pin")
-    config["web_interface"].update(jwt_secret="jwt-secret", username="admin", password="web-password")
     config["ssl"] = {"pfx_password": "pfx-password"}
     config["database"]["path"] = str(tmp_path / "data" / "items.db")
     config["templates"]["directory"] = str(ROOT / "templates")
@@ -79,7 +77,6 @@ async def test_the_config_page_gets_no_secret(config_file, tmp_path):
     for secret in SECRET_VALUES:
         assert secret not in text
     assert page["discord"]["webhooks"]["default"]["url"] == HIDDEN
-    assert page["web_interface"]["password"] == HIDDEN
     assert page["ssl"]["pfx_password"] == HIDDEN
     assert page["metadata_services"]["tmdb"]["api_key"] is None
     assert page["discord"]["webhooks"]["movies"]["url"] is None
@@ -95,7 +92,7 @@ async def test_saving_the_config_page_unchanged_keeps_every_stored_secret(config
     saved = json.loads(config_file.read_text(encoding="utf-8"))
     assert secrets_of(saved) == secrets_of(stored)
     assert HIDDEN not in json.dumps(saved)
-    assert web_api.web_service.config.web_interface.password == "web-password"
+    assert web_api.web_service.config.ssl.pfx_password == "pfx-password"
 
 
 async def test_the_config_page_shows_a_configuration_restored_or_edited_since_it_was_read(config_file, tmp_path):
@@ -164,17 +161,17 @@ def test_a_placeholder_in_the_file_is_never_used_as_a_secret(tmp_path, monkeypat
         monkeypatch.delenv(name, raising=False)
     stored = stored_config(tmp_path)
     stored["metadata_services"]["omdb"]["api_key"] = HIDDEN
-    stored["web_interface"]["password"] = "**HIDDEN**"
+    stored["ssl"]["pfx_password"] = "**HIDDEN**"
     validator = ConfigurationValidator()
 
     with logged(validator.logger) as messages:
         config = validator.validate_config_data(stored)
 
     assert config.metadata_services.omdb.api_key is None
-    assert config.web_interface.password is None
+    assert config.ssl.pfx_password is None
     assert stored["metadata_services"]["omdb"]["api_key"] == HIDDEN
     assert any("metadata_services.omdb.api_key" in message for message in messages)
-    assert any("web_interface.password" in message for message in messages)
+    assert any("ssl.pfx_password" in message for message in messages)
 
 
 def test_an_environment_override_replaces_a_placeholder_in_the_file(tmp_path, monkeypatch):
@@ -193,7 +190,6 @@ async def test_a_rejected_save_repeats_no_stored_secret(config_file, tmp_path):
     stored = stored_config(tmp_path)
     page = await open_config_page(config_file, stored)
     page["ssl"].update(enabled=True, cert_type="pfx", cert_path=None)
-    page["web_interface"].update(auth_enabled=True, username=None)
 
     with logged(web_api.logger) as messages, pytest.raises(HTTPException) as raised:
         await web_api.update_full_config(config_data=page, current_user=None)

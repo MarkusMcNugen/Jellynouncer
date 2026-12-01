@@ -35,7 +35,6 @@ def test_changed_host_ports_still_reach_the_webhook_service():
 
     # The webhook service listens on PORT when the container has it, else on the image's 1984
     assert environment.get("PORT", "1984") in container_ports
-    assert environment.get("HOST", "0.0.0.0") == "0.0.0.0"
 
 
 def test_the_image_and_the_compose_file_leave_the_server_settings_to_config_json():

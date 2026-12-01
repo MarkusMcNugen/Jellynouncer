@@ -1,4 +1,4 @@
-"""One JWT secret for the web interface and the webhook API, kept across restarts."""
+"""The sign-in token secret: JWT_SECRET_KEY, or one generated once and kept in the data directory across restarts."""
 import os
 import stat
 
@@ -36,12 +36,3 @@ def test_the_stored_secret_is_readable_only_by_its_owner(tmp_path, monkeypatch):
     mode = stat.S_IMODE(os.stat(tmp_path / "jwt_secret").st_mode)
 
     assert mode & 0o077 == 0 or os.name == "nt"
-
-
-def test_the_web_api_and_the_webhook_api_use_the_same_secret(monkeypatch):
-    from jellynouncer import web_api
-
-    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
-
-    assert web_api.JWT_SECRET_KEY == jwt_secret()
-    assert web_api.JWT_SECRET_KEY != "your-secret-key-here"

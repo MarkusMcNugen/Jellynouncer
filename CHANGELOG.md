@@ -14,6 +14,10 @@ What changed in each Jellynouncer release.
 - Statistics recorded before this release counted some events several times and left others out. Hours recorded after the upgrade are counted correctly, and the earlier hours leave the dashboard's 24-hour view within a day.
 - The image no longer sets `PORT`, `LOG_LEVEL` or `JELLYNOUNCER_RUN_MODE`, so `config.json`'s `server.port`, `server.log_level` and `server.run_mode` now take effect; a container that relied on the image's values gets the same defaults from the code. Set `JELLYNOUNCER_RUN_MODE` for a single-service container, since the health check follows it.
 - Settings saved in the web interface now apply without a restart, apart from the `server`, `web_interface` and `ssl` settings and the database location.
+- Settings nothing read are retired: `discord.routing`, `discord.rate_limit`, `server.host`, `server.environment`, `server.development_mode`, `server.show_docker_interfaces`, `server.allowed_hosts`, `web_interface.enabled`, `web_interface.host`, `web_interface.jwt_secret`, `web_interface.auth_enabled`, `web_interface.username`, `web_interface.password`, `ssl.force_https`, the OMDb, TMDb and TVDB `base_url`, `tvdb.access_mode`, `backup.notification_on_success` and `backup.notification_on_failure`, and the `HOST` environment variable. A `config.json` that holds them still loads; the log names them once, and saving the Configuration page removes them. The [configuration guide](config/README.md#retired-settings) says what does each job instead.
+- HTTPS responses carry HSTS only with `ssl.hsts_enabled` on, which is off by default, for `ssl.hsts_max_age` seconds; they always carried it for a year. Turn it on under Configuration → SSL/Security for an install with a certificate browsers trust.
+- `server.data_dir` and `server.log_dir` now place every file and log, with `DATA_DIR` and `LOG_DIR` overriding them. The web database, the sign-in secret and the template cache followed `DATA_DIR` alone, and the launcher's and web interface's logs `LOG_DIR` alone, so an install that changed either setting without its variable finds those in the configured folder from now on.
+- The first start of a new version backs up the configuration, the databases and the templates before anything migrates them, this upgrade included, as `backup.auto_backup_before_upgrade` always promised. A backup that fails is logged and the start goes on.
 
 ### Security
 
@@ -30,7 +34,7 @@ What changed in each Jellynouncer release.
 - A browser log report can no longer add lines that read as the server's own.
 - The Discord test posts only to Discord webhook URLs, and the Jellyfin test sends the stored API key only to the stored server.
 - With webhook authentication on, the webhook endpoint accepts only webhook API keys.
-- Responses carry a stricter Content-Security-Policy, HSTS for the host alone, and `X-XSS-Protection: 0`.
+- Responses carry a stricter Content-Security-Policy and `X-XSS-Protection: 0`, and HSTS, while it is on, covers the host alone.
 - Routes that skipped sign-in are gone: the SSL settings, CSR, certificate upload and test routes that were registered at startup without authentication.
 - Saving the Configuration page no longer turns webhook authentication off, or sign-in that was turned on at first-run setup: the page now shows and keeps the settings in force.
 - Only a signed-in user can create another account. While sign-in was off, anyone who could reach the web interface could create one that kept working once sign-in was turned on.
@@ -77,6 +81,9 @@ What changed in each Jellynouncer release.
 - The database is compacted every `database.vacuum_interval_hours`; it was weekly whatever the setting.
 - `TVDB_CACHE_TTL_HOURS` no longer stops the service at startup, `OMDB_API_KEY` and `TMDB_API_KEY` work on a configuration without a `metadata_services` section, and a TMDb key saved in the web interface is no longer replaced by the running one.
 - An image built from a Windows checkout starts: shell scripts keep Unix line endings on every checkout.
+- A new install names itself Jellynouncer to Jellyfin, and leaves the HTTPS private key and the logs out of its backups and color codes out of its container log, as the configuration guide documents; the shipped `config.json` still said JellyNotify and turned all three on.
+- The overview reports the library database's size and the data directory's disk usage; it measured a database file that does not exist.
+- The Configuration page shows the default notification colors when `config.json` sets none.
 - `LICENSE` holds the MIT license text.
 
 ### Removed
@@ -85,3 +92,4 @@ What changed in each Jellynouncer release.
 - `/webhook/debug` on the webhook service.
 - `/api/notifications/history`, a copy of `/api/notifications`.
 - The availability percentage on the overview, which no measurement supported.
+- The Configuration page's Host, Environment, Allowed Hosts, Development Mode and Show Docker Interfaces fields, and the Web Interface tab's Enable, Host, Username, Password and JWT Secret fields, none of which did anything.

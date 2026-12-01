@@ -127,7 +127,7 @@ The webhook service on port 1984 serves plain HTTP; keep it on a network Jellyfi
 
 ## Configuration
 
-Settings come from the defaults, then `/app/config/config.json`, then environment variables, the later winning. The web interface edits `config.json`, and a save applies without a restart, apart from the `server`, `web_interface` and `ssl` settings and the database location, which apply at the next start. A setting that also has an environment variable keeps the variable's value. The [configuration guide](config/README.md) covers every setting.
+Settings come from the defaults, then `/app/config/config.json`, then environment variables, the later winning. The web interface edits `config.json`, and a save applies without a restart, apart from the `server`, `web_interface` and `ssl` settings (HSTS aside) and the database location, which apply at the next start. A setting that also has an environment variable keeps the variable's value. The [configuration guide](config/README.md) covers every setting.
 
 <details>
 <summary><b>Environment variables</b></summary>
@@ -139,11 +139,12 @@ Settings come from the defaults, then `/app/config/config.json`, then environmen
 | `DISCORD_WEBHOOK_URL_MOVIES`, `DISCORD_WEBHOOK_URL_TV`, `DISCORD_WEBHOOK_URL_MUSIC` | the webhooks for movies, TV and music |
 | `OMDB_API_KEY`, `TMDB_API_KEY`, `TVDB_API_KEY`, `TVDB_SUBSCRIBER_PIN` | keys for OMDb, TMDb and TVDB, each switched on under Configuration → External APIs |
 | `LOG_LEVEL` | `DEBUG`, `INFO` (the default), `WARNING`, `ERROR` or `CRITICAL` |
-| `LOG_DIR` | where the logs are written, `/app/logs` by default |
+| `LOG_DIR` | where every process writes its log, `/app/logs` by default, in place of `server.log_dir` |
+| `DATA_DIR` | where the web database, the sign-in secret, the template cache and the HTTPS files are kept, `/app/data` by default, in place of `server.data_dir` |
 | `TZ` | the time zone of log times and backup schedules |
 | `PUID`, `PGID` | the user and group the services run as, 1000 by default |
 | `JELLYNOUNCER_RUN_MODE` | `all` (the default), `webhook` or `web`: which services the container runs; the image's health check follows it |
-| `JWT_SECRET_KEY` | the secret that signs sign-in tokens; when unset, one is generated once and kept in `/app/data` |
+| `JWT_SECRET_KEY` | the secret that signs sign-in tokens; when unset, one is generated once and kept in the data directory |
 | `FORWARDED_ALLOW_IPS` | the proxy addresses trusted for `X-Forwarded-*` headers, as addresses or CIDR ranges separated by commas |
 | `FILTER_RENAMES`, `FILTER_DELETES` | `false` announces renamed files, or deletions without the 30-second hold |
 | `BACKUP_ENABLED`, `BACKUP_SCHEDULE`, `BACKUP_TIME`, `BACKUP_RETENTION_DAYS`, `BACKUP_MAX_COUNT` | the backup schedule (`hourly`, `daily`, `weekly` or `disabled`), its time of day, and how many backups to keep |

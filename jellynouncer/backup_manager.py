@@ -31,14 +31,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from jellynouncer.config_models import BackupConfig
+from jellynouncer.config_models import AppConfig, BackupConfig
 from jellynouncer.utils import get_logger
+from jellynouncer.web_database import web_database_path
 
 logger = get_logger("jellynouncer.backup")
 
 COMPONENTS = ("config", "database", "templates", "ssl", "logs")
 
-# A backup's file or directory name; the type is manual, auto, pre-restore or test
+# The file in server.data_dir that holds the version that last started
+VERSION_RECORD = "version"
+
+# A backup's file or directory name; the type is manual, auto, pre-restore, pre-upgrade or test
 BACKUP_NAME = re.compile(r"jellynouncer_backup_([a-z-]+)_\d{8}_\d{6}(?:_\d+)?(?:\.tar\.gz)?")
 
 # Backups never pruned however old they are, newest first
@@ -327,3 +331,46 @@ class BackupManager:
             "schedule": self.settings.schedule,
             "enabled": self.settings.enabled,
         }
+
+
+def backup_paths(config: AppConfig) -> BackupPaths:
+    """Where each backed-up component of a configuration lives."""
+    data_dir = Path(config.server.data_dir)
+    return BackupPaths(
+        config_dir=Path("config"),
+        database=Path(config.database.path),
+        web_database=web_database_path(data_dir),
+        templates_dir=Path(config.templates.directory),
+        ssl_dir=data_dir / "ssl",
+        logs_dir=Path(config.server.log_dir),
+    )
+
+
+async def back_up_before_upgrade(config: AppConfig, version: str) -> Optional[Dict[str, Any]]:
+    """
+    On the first start of a version other than the one server.data_dir/version records, and with
+    backup.auto_backup_before_upgrade on, backs up the components the backup settings include, before either
+    service opens a database. An install without a library or web database is new and gets no backup. The version
+    is recorded either way, and a backup that fails is logged and the start goes on.
+
+    Returns the backup's listing, or None when none was taken.
+    """
+    data_dir = Path(config.server.data_dir)
+    record = data_dir / VERSION_RECORD
+    previous = record.read_text(encoding="utf-8").strip() if record.is_file() else None
+    if previous == version:
+        return None
+
+    paths = backup_paths(config)
+    backup = None
+    if config.backup.auto_backup_before_upgrade and (paths.database.exists() or paths.web_database.exists()):
+        description = f"Before the first start of {version}" + (f", upgrading from {previous}" if previous else "")
+        try:
+            backup = await BackupManager(config.backup, paths).create_backup("pre-upgrade", description)
+            logger.info(f"Backed up before the first start of {version}: {backup['filename']}")
+        except (OSError, sqlite3.Error, tarfile.TarError) as error:
+            logger.error(f"The backup before the first start of {version} failed ({error}); starting without it")
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    record.write_text(version, encoding="utf-8")
+    return backup

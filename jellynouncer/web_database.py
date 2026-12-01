@@ -8,22 +8,22 @@ allowing webhook authentication to be checked without circular imports.
 import base64
 import hashlib
 import hmac
-import os
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Iterator, Optional
+from typing import Dict, Any, Iterator, Optional, Union
 import logging
 
 import bcrypt
 
-# Database path
-DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
-WEB_DB_PATH = DATA_DIR / "web_interface.db"
-
 logger = logging.getLogger(__name__)
+
+
+def web_database_path(data_dir: Union[str, Path]) -> Path:
+    """The web database in a data directory: server.data_dir, which DATA_DIR overrides."""
+    return Path(data_dir) / "web_interface.db"
 
 # What the sessions table stores in place of a refresh token: its SHA-256 hex digest
 TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -98,10 +98,10 @@ def content_counter(item_type: Optional[str]) -> Optional[str]:
 
 
 class WebDatabaseManager:
-    """Manages the web interface database"""
-    
-    def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = db_path or WEB_DB_PATH
+    """Manages the web interface database at db_path, web_database_path(server.data_dir) in the services"""
+
+    def __init__(self, db_path: Union[str, Path]):
+        self.db_path = Path(db_path)
         self.initialized = False
 
     @contextmanager

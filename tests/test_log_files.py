@@ -6,7 +6,9 @@ from jellynouncer import web_api
 
 @pytest.fixture
 def log_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr(web_api, "LOG_DIR", str(tmp_path))
+    """LOG_DIR naming a temporary directory, before the web interface has loaded a configuration."""
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(web_api.web_service, "config", None)
     (tmp_path / "jellynouncer.log").write_text("[2026-01-01 00:00:00][INFO][main] started\n", encoding="utf-8")
     (tmp_path / "jellynouncer.log.2").write_text("older\n", encoding="utf-8")
     (tmp_path.parent / "config.json").write_text('{"secret": "x"}', encoding="utf-8")

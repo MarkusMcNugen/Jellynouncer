@@ -17,7 +17,7 @@ import os
 import time
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from collections import defaultdict, deque
 from pathlib import Path
 import aiosqlite
@@ -51,14 +51,15 @@ def client_address(request: Request) -> str:
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Add security headers to all responses"""
-    
-    def __init__(self, app: ASGIApp, 
-                 enable_hsts: bool = True,
+    """Add security headers to all responses. An HTTPS response carries the Strict-Transport-Security value
+    hsts_header returns when it is called for that response, and none when it returns None."""
+
+    def __init__(self, app: ASGIApp,
+                 hsts_header: Optional[Callable[[], Optional[str]]] = None,
                  enable_csp: bool = True,
                  csp_policy: Optional[str] = None):
         super().__init__(app)
-        self.enable_hsts = enable_hsts
+        self.hsts_header = hsts_header
         self.enable_csp = enable_csp
         self.csp_policy = csp_policy or SecurityHeadersMiddleware._default_csp_policy()
     
@@ -96,8 +97,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         )
         
         # HSTS (only for HTTPS)
-        if self.enable_hsts and request.url.scheme == "https":
-            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        hsts = self.hsts_header() if self.hsts_header and request.url.scheme == "https" else None
+        if hsts:
+            response.headers["Strict-Transport-Security"] = hsts
         
         # Content Security Policy
         if self.enable_csp:
@@ -399,7 +401,7 @@ def setup_security_middleware(app, config: Optional[Dict] = None):
     # Add security headers
     app.add_middleware(
         SecurityHeadersMiddleware,
-        enable_hsts=config.get("enable_hsts", True),
+        hsts_header=config.get("hsts_header"),
         enable_csp=config.get("enable_csp", True),
         csp_policy=config.get("csp_policy")
     )

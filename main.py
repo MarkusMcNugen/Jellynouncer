@@ -18,6 +18,7 @@ Project: Jellynouncer
 License: MIT
 """
 
+import asyncio
 import logging
 import os
 import sys
@@ -41,11 +42,7 @@ if platform.system() == 'Windows':
 
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
-
-
-def log_directory() -> str:
-    """LOG_DIR when set; otherwise /app/logs in the container and ./logs outside it."""
-    return os.environ.get("LOG_DIR") or ("/app/logs" if os.path.exists('/.dockerenv') else "logs")
+from jellynouncer.config_models import ConfigurationValidator, logging_settings
 
 
 class ServiceLauncher:
@@ -57,7 +54,10 @@ class ServiceLauncher:
         self.logger = None  # Will be initialized after setup_logging
         self.running = False
         self.single_service_mode = False  # Track if running single service
-        
+        # Both services log at this level to this directory, server.log_level and server.log_dir once run() has
+        # read the configuration
+        self.log_level, self.log_dir = logging_settings()
+
     def start_webhook_service(self):
         """Start the webhook service in a separate process"""
         try:
@@ -65,12 +65,9 @@ class ServiceLauncher:
             os.environ['JELLYNOUNCER_SUBPROCESS'] = 'webhook'
             
             # Setup logging for the subprocess but skip the banner
-            log_level = os.environ.get("LOG_LEVEL", "INFO")
-            log_dir = log_directory()
-            
             # Import here since subprocess needs fresh import
             from jellynouncer.utils import setup_logging, get_logger
-            setup_logging(log_level, log_dir)
+            setup_logging(self.log_level, self.log_dir)
             logger = get_logger("launcher.webhook_subprocess")
             
             # Import here to avoid circular imports
@@ -86,7 +83,7 @@ class ServiceLauncher:
                 "jellynouncer.webhook_api:app",
                 host="0.0.0.0",
                 port=port,
-                log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+                log_level=self.log_level.lower(),
                 access_log=False,  # We have our own logging
                 **proxy_settings()
             )
@@ -112,7 +109,7 @@ class ServiceLauncher:
 
             # Setup logging for the subprocess but skip the banner
             from jellynouncer.utils import setup_web_logging, get_web_logger
-            setup_web_logging(os.environ.get("LOG_LEVEL", "INFO"), log_directory())
+            setup_web_logging(self.log_level, self.log_dir)
             logger = get_web_logger("launcher.web_subprocess")
             logger.info(f"Web service process started (PID {os.getpid()})")
 
@@ -136,7 +133,7 @@ class ServiceLauncher:
             uvicorn.run(
                 "jellynouncer.web_api:app",
                 host="0.0.0.0",
-                log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+                log_level=self.log_level.lower(),
                 access_log=False,  # We have our own logging
                 **listener,
                 **proxy_settings()
@@ -217,35 +214,38 @@ class ServiceLauncher:
     def run(self):
         """Main entry point to run both services"""
         try:
-            # Setup logging
-            log_level = os.environ.get("LOG_LEVEL", "INFO")
+            # The configuration comes first: the log settings, the upgrade backup and the run mode are read from it
+            config = ConfigurationValidator().load_and_validate_config()
+            self.log_level, self.log_dir = logging_settings(config)
+
             # The webhook service owns jellynouncer.log and rotates it; the launcher appends to it
-            setup_logging(log_level, log_directory(), file_owner=False)
+            setup_logging(self.log_level, self.log_dir, file_owner=False)
 
             # Now initialize the logger after setup_logging
             self.logger = get_logger("launcher")
-            
+
             # Log startup banner
             log_jellynouncer_startup()
-            
+
             self.logger.info("=" * 60)
             self.logger.info("Starting Jellynouncer Services")
             self.logger.info("=" * 60)
-            
+
             # Setup signal handlers for graceful shutdown
             signal.signal(signal.SIGINT, self.signal_handler)
             signal.signal(signal.SIGTERM, self.signal_handler)
-            
+
+            # The first start of a new version backs up before either service opens a database
+            from jellynouncer import __version__
+            from jellynouncer.backup_manager import back_up_before_upgrade
+            asyncio.run(back_up_before_upgrade(config, __version__))
+
             # Check if we should run only one service (for development)
             # Get run mode from config or environment override
-            from jellynouncer.config_models import ConfigurationValidator
-            config_validator = ConfigurationValidator()
-            config = config_validator.load_and_validate_config()
             run_mode = os.environ.get("JELLYNOUNCER_RUN_MODE", config.server.run_mode).lower()
             
             self.logger.info(f"Run mode determined: '{run_mode}'")
-            self.logger.info(f"Web interface enabled: {config.web_interface.enabled}")
-            
+
             if run_mode in ["all", "both"]:
                 # Start both services
                 self.webhook_process = Process(target=self.start_webhook_service)

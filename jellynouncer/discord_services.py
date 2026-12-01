@@ -39,7 +39,7 @@ import aiohttp
 from jinja2 import TemplateNotFound, TemplateSyntaxError
 from jinja2.sandbox import SandboxedEnvironment
 
-from .config_models import DiscordConfig, TemplatesConfig
+from .config_models import DEFAULT_COLORS, DiscordConfig, TemplatesConfig
 from .media_models import MediaItem
 from .notification_groups import GROUPABLE_ACTIONS, batch_key, category_of, group_variables, normalize_mode, template_setting
 from .template_files import JELLYFIN_ICON_URL, create_template_environment
@@ -133,9 +133,20 @@ def fit_discord_limits(body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
-def template_cache_dir() -> str:
-    """The folder compiled templates are cached in, under the writable data directory; created when missing."""
-    cache_dir = os.path.join(os.environ.get('DATA_DIR', '/app/data'), 'template_cache')
+# The notifications.colors key whose color an upgrade takes, by the type of its change
+UPGRADE_COLOR_KEYS = {
+    "resolution": "resolution_upgrade",
+    "video_codec": "codec_upgrade",
+    "audio_codec": "audio_upgrade",
+    "audio_channels": "audio_upgrade",
+    "hdr_status": "hdr_upgrade",
+    "provider_ids": "provider_update",
+}
+
+
+def template_cache_dir(data_dir: str) -> str:
+    """The folder compiled templates are cached in, template_cache in the data directory; created when missing."""
+    cache_dir = os.path.join(data_dir, 'template_cache')
     os.makedirs(cache_dir, exist_ok=True)
     return cache_dir
 
@@ -565,6 +576,7 @@ class DiscordNotifier:
         # Template directory will be set during initialize() when templates_config is available
         self.template_dir = None
         self.templates_config: Optional[TemplatesConfig] = None
+        self.template_cache: Optional[str] = None  # Compiled-template cache folder, set by initialize()
         self.webhooks = {}  # Make sure this is initialized
 
         # Grouped notifications waiting for their webhook's delay: batch key -> {"entries": [...], "timer": task}
@@ -600,10 +612,13 @@ class DiscordNotifier:
             'cache_hit_rate': 0.0  # Float for percentage
         }
 
-    async def initialize(self, session: aiohttp.ClientSession, jellyfin_config, templates_config, notifications_config=None) -> None:
-        """Initialize Discord notifier with shared session and configuration dependencies."""
+    async def initialize(self, session: aiohttp.ClientSession, jellyfin_config, templates_config, notifications_config=None,
+                         data_dir: Optional[str] = None) -> None:
+        """Initialize Discord notifier with shared session and configuration dependencies. Compiled templates are
+        cached in data_dir's template_cache, and not cached without a data_dir."""
         self.session = session
         self.notifications_config = notifications_config
+        self.template_cache = template_cache_dir(data_dir) if data_dir else None
 
         # Set template directory from templates_config
         self.template_dir = templates_config.directory
@@ -618,7 +633,7 @@ class DiscordNotifier:
         # Don't call initialize() on thumbnail_manager since it would create another session
 
         if self.jinja_env is None:
-            self.jinja_env = create_template_environment(self.template_dir, template_cache_dir())
+            self.jinja_env = create_template_environment(self.template_dir, self.template_cache)
             self.logger.debug(f"Template environment initialized with directory: {self.template_dir}")
 
         # Initialize notification queue
@@ -639,7 +654,7 @@ class DiscordNotifier:
         self.templates_config = templates_config
         if templates_config.directory != self.template_dir:
             self.template_dir = templates_config.directory
-            self.jinja_env = create_template_environment(self.template_dir, template_cache_dir())
+            self.jinja_env = create_template_environment(self.template_dir, self.template_cache)
         if self.thumbnail_manager is None or self.thumbnail_manager.base_url != jellyfin_config.server_url.rstrip('/'):
             self.thumbnail_manager = ThumbnailManager(jellyfin_url=jellyfin_config.server_url)
             self.thumbnail_manager.session = self.session
@@ -1180,38 +1195,19 @@ class DiscordNotifier:
             return False
 
     def _get_notification_color(self, action: str, changes: Optional[List] = None) -> int:
-        """Get the appropriate color for this notification type."""
-        if not self.notifications_config or not hasattr(self.notifications_config, 'colors'):
-            # Fallback colors if config not available
-            return 65280 if action == "new_item" else 16766720
-
-        colors = self.notifications_config.colors
-
-        # For new items, use new_item color
+        """The embed color of a notification: notifications.colors for its kind, a color the configuration leaves out
+        taking its DEFAULT_COLORS value. An upgrade takes the color of its first change that has one of its own, and
+        resolution_upgrade when none has; any other notification takes the default new_item green."""
+        colors = {**DEFAULT_COLORS, **(getattr(self.notifications_config, "colors", None) or {})}
         if action == "new_item":
-            return colors.get("new_item", 65280)  # Default green
-
-        # For upgrades, determine specific upgrade type
-        elif action == "upgraded_item" and changes:
-            # Check what type of upgrade this is
-            for change in changes:
-                change_type = change.get('type', '')
-                if change_type == 'resolution':
-                    return colors.get("resolution_upgrade", 16766720)  # Orange
-                elif change_type == 'video_codec':
-                    return colors.get("codec_upgrade", 16747520)  # Yellow - keeping color key for backwards compatibility
-                elif change_type in ['audio_codec', 'audio_channels']:
-                    return colors.get("audio_upgrade", 9662683)  # Purple
-                elif change_type == 'hdr_status':
-                    return colors.get("hdr_upgrade", 16716947)  # Gold
-                elif change_type == 'provider_ids':
-                    return colors.get("provider_update", 2003199)  # Blue
-
-            # Default upgrade color if no specific type found
-            return colors.get("resolution_upgrade", 16766720)
-
-        # Default fallback
-        return 65280  # Green
+            return colors["new_item"]
+        if action == "upgraded_item":
+            for change in changes or []:
+                key = UPGRADE_COLOR_KEYS.get(change.get('type', ''))
+                if key:
+                    return colors[key]
+            return colors["resolution_upgrade"]
+        return DEFAULT_COLORS["new_item"]
 
     def _log_json_error_context(self, rendered: str, position: int, line_no: int, col_no: int) -> None:
         """

@@ -86,8 +86,6 @@ SECRET_FIELDS = (
     ("metadata_services", "tmdb", "api_key"),
     ("metadata_services", "tvdb", "api_key"),
     ("metadata_services", "tvdb", "subscriber_pin"),
-    ("web_interface", "jwt_secret"),
-    ("web_interface", "password"),
     ("ssl", "pfx_password"),
 )
 
@@ -120,6 +118,73 @@ def validation_error_summary(error: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(str(part) for part in item['loc']) or 'config'}: {item['msg']}" for item in error.errors()
     )
+
+
+def logging_settings(config: Optional["AppConfig"] = None) -> Tuple[str, str]:
+    """The log level and log directory: server.log_level and server.log_dir of a loaded configuration, in which
+    LOG_LEVEL and LOG_DIR already override them; without one, those variables or the defaults."""
+    if config is not None:
+        return config.server.log_level, config.server.log_dir
+    defaults = ServerConfig()
+    return os.environ.get("LOG_LEVEL") or defaults.log_level, os.environ.get("LOG_DIR") or defaults.log_dir
+
+
+# Each notification's embed color as a decimal RGB number; a color a configuration leaves out keeps this one
+DEFAULT_COLORS: Dict[str, int] = {
+    "new_item": 65280,
+    "resolution_upgrade": 16766720,
+    "codec_upgrade": 16747520,
+    "audio_upgrade": 9662683,
+    "hdr_upgrade": 16716947,
+    "provider_update": 2003199,
+}
+
+
+# Settings a configuration may still hold that nothing reads: each is removed before validation. Routing follows
+# the enabled webhooks by content type and sends wait out Discord's own rate limits; the run mode decides what runs
+# and both listeners bind every interface; sign-in and accounts live in the web database and the token secret is
+# JWT_SECRET_KEY or the one kept in the data directory; the JELLYNOUNCER_* environment variables set development
+# mode, Docker interface display and the allowed hosts; HTTPS serves no plain-HTTP listener to redirect from; each
+# metadata client uses its own service address.
+RETIRED_SETTINGS = (
+    "discord.routing",
+    "discord.rate_limit",
+    "server.host",
+    "server.environment",
+    "server.development_mode",
+    "server.show_docker_interfaces",
+    "server.allowed_hosts",
+    "web_interface.enabled",
+    "web_interface.host",
+    "web_interface.jwt_secret",
+    "web_interface.auth_enabled",
+    "web_interface.username",
+    "web_interface.password",
+    "ssl.force_https",
+    "metadata_services.omdb.base_url",
+    "metadata_services.tmdb.base_url",
+    "metadata_services.tvdb.base_url",
+    "metadata_services.tvdb.access_mode",
+    "backup.notification_on_success",
+    "backup.notification_on_failure",
+)
+
+# The retired settings this process has already logged as ignored
+REPORTED_RETIRED_SETTINGS: set = set()
+
+
+def drop_retired_settings(config_data: Dict[str, Any]) -> List[str]:
+    """Removes every retired setting from a configuration dict, in place, and returns the dotted names it removed."""
+    removed = []
+    for dotted in RETIRED_SETTINGS:
+        *parents, name = dotted.split(".")
+        node = config_data
+        for parent in parents:
+            node = node.get(parent) if isinstance(node, dict) else None
+        if isinstance(node, dict) and name in node:
+            del node[name]
+            removed.append(dotted)
+    return removed
 
 
 # ==================== JELLYFIN CONFIGURATION ====================
@@ -364,18 +429,11 @@ class DiscordConfig(BaseModel):
     """
     Overall Discord integration configuration.
 
-    This model manages all Discord-related settings including multiple webhooks,
-    routing rules for different content types, and rate limiting parameters.
-
-    **Understanding Configuration Composition:**
-        Instead of putting all Discord settings in one flat structure, we
-        organize them into logical groups. This makes the configuration easier
-        to understand and maintain as the application grows.
+    The webhooks by name. A notification goes to the movies, tv or music webhook for its content type when that one
+    is enabled and has a URL, else to the default webhook; sends wait out the rate limits Discord answers with.
 
     Attributes:
         webhooks (Dict[str, WebhookConfig]): Dictionary of webhook configurations by name
-        routing (Dict[str, Any]): Rules for routing content to different webhooks
-        rate_limit (Dict[str, Any]): Rate limiting parameters for Discord API calls
 
     Example:
         ```python
@@ -384,14 +442,6 @@ class DiscordConfig(BaseModel):
                 "movies": WebhookConfig(name="Movies", enabled=True, url="..."),
                 "tv": WebhookConfig(name="TV Shows", enabled=True, url="..."),
                 "music": WebhookConfig(name="Music", enabled=False)
-            },
-            routing={
-                "enabled": True,
-                "fallback_webhook": "movies"
-            },
-            rate_limit={
-                "requests_per_minute": 30,
-                "burst_size": 5
             }
         )
         ```
@@ -399,8 +449,6 @@ class DiscordConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     webhooks: Dict[str, WebhookConfig] = Field(default_factory=dict)
-    routing: Dict[str, Any] = Field(default_factory=dict)
-    rate_limit: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ==================== DATABASE CONFIGURATION ====================
@@ -656,7 +704,7 @@ class NotificationsConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     watch_changes: Dict[str, bool] = Field(default_factory=dict)
-    colors: Dict[str, int] = Field(default_factory=dict)
+    colors: Dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COLORS))
     filter_renames: bool = Field(default=True, description="Filter out notifications for file renames (same content, different path)")
     filter_deletes: bool = Field(default=True, description="Filter out delete notifications for upgrades (delete followed by add of same item)")
 
@@ -683,9 +731,8 @@ class BackupConfig(BaseModel):
         backup_templates (bool): Include templates in backups
         backup_ssl (bool): Include SSL certificates in backups
         backup_logs (bool): Include log files in backups
-        auto_backup_before_upgrade (bool): Automatically backup before upgrades
-        notification_on_success (bool): Send notification on successful backup
-        notification_on_failure (bool): Send notification on backup failure
+        auto_backup_before_upgrade (bool): Back up the included components on the first start of a new version,
+            before anything migrates them
     """
     model_config = ConfigDict(extra='forbid')
     
@@ -701,9 +748,7 @@ class BackupConfig(BaseModel):
     backup_templates: bool = Field(default=True, description="Include templates in backups")
     backup_ssl: bool = Field(default=False, description="Include SSL certificates in backups")
     backup_logs: bool = Field(default=False, description="Include logs in backups")
-    auto_backup_before_upgrade: bool = Field(default=True, description="Automatically backup before upgrades")
-    notification_on_success: bool = Field(default=False, description="Send notification on successful backup")
-    notification_on_failure: bool = Field(default=True, description="Send notification on backup failure")
+    auto_backup_before_upgrade: bool = Field(default=True, description="Back up on the first start of a new version")
     
     @field_validator('schedule')
     @classmethod
@@ -733,30 +778,24 @@ class BackupConfig(BaseModel):
 
 class ServerConfig(BaseModel):
     """
-    FastAPI web server configuration.
-
-    This model controls how the web server runs, including bind address, port,
-    and logging level. These settings affect how the application listens for
-    incoming webhook requests from Jellyfin.
-
-    **Understanding Network Configuration:**
-        - host: Which network interface to bind to (0.0.0.0 = all interfaces)
-        - port: Which TCP port to listen on for incoming requests
-        - log_level: How verbose the logging should be
+    The webhook service's port, the log level, which services run, and where the program keeps its files. Both
+    listeners bind every interface.
 
     Attributes:
-        host (str): IP address to bind to ("0.0.0.0" for all interfaces)
-        port (int): TCP port to listen on (1024-65535, avoiding system ports)
+        port (int): The webhook service's TCP port (1024-65535, avoiding system ports)
         log_level (str): Python logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+        run_mode (str): Which services run: all, webhook or web
+        data_dir (str): The web database, the sign-in token secret, the template cache, the initial-sync marker,
+            the HTTPS files and the version record; DATA_DIR overrides it
+        log_dir (str): The launcher's, the webhook service's and the web interface's logs; LOG_DIR overrides it
 
     Example:
         ```python
-        # Default configuration (listens on all interfaces, port 1984)
+        # Default configuration (port 1984, INFO)
         server = ServerConfig()
 
         # Custom configuration
         server = ServerConfig(
-            host="127.0.0.1",  # Only localhost
             port=9000,         # Custom port
             log_level="DEBUG"  # Verbose logging
         )
@@ -764,16 +803,11 @@ class ServerConfig(BaseModel):
     """
     model_config = ConfigDict(extra='forbid')
 
-    host: str = Field(default="0.0.0.0")
     port: int = Field(default=1984, ge=1024, le=65535)  # Avoid system ports (<1024)
     log_level: str = Field(default="INFO")
     run_mode: str = Field(default="all", description="Which services to run: all, webhook, or web")
     data_dir: str = Field(default="/app/data", description="Directory for application data")
     log_dir: str = Field(default="/app/logs", description="Directory for log files")
-    environment: str = Field(default="production", description="Environment mode: production or development")
-    development_mode: bool = Field(default=False, description="Enable development features like auto-reload")
-    show_docker_interfaces: bool = Field(default=False, description="Show Docker network interfaces in startup messages")
-    allowed_hosts: List[str] = Field(default_factory=list, description="Allowed hosts for security (empty = allow all)")
     force_color_output: bool = Field(default=False, description="Force colored console output even without TTY")
     disable_color_output: bool = Field(default=False, description="Disable all colored console output")
 
@@ -830,17 +864,6 @@ class ServerConfig(BaseModel):
         if v_lower not in valid_modes:
             raise ValueError(f"Invalid run mode: {v}. Must be one of {valid_modes}")
         return v_lower
-    
-    # noinspection PyDecorator
-    @field_validator('environment')
-    @classmethod
-    def validate_environment(cls, v: str) -> str:
-        """Validate environment is either production or development."""
-        valid_envs = ['production', 'development']
-        v_lower = v.lower()
-        if v_lower not in valid_envs:
-            raise ValueError(f"Invalid environment: {v}. Must be one of {valid_envs}")
-        return v_lower
 
 
 
@@ -850,43 +873,23 @@ class WebInterfaceConfig(BaseModel):
     """
     Web interface configuration for the management UI.
     
-    Controls the web-based management interface that allows configuration
-    and monitoring of the Jellynouncer service.
-    
+    The web interface's ports and its HTTPS files. Whether it runs is the run mode's choice; sign-in, the accounts
+    and the webhook authentication switch live in the web database.
+
     Attributes:
-        enabled (bool): Whether the web interface is enabled
         port (int): Port for the web interface (default: 1985)
-        host (str): Host to bind the web interface to
-        jwt_secret (Optional[str]): Secret key for JWT tokens (auto-generated if None)
-        auth_enabled (bool): Whether authentication is required
-        username (Optional[str]): Username for basic auth
-        password (Optional[str]): Password for basic auth
         ssl_enabled (bool): Whether SSL/HTTPS is enabled
         ssl_cert_path (Optional[str]): Path to SSL certificate file
         ssl_key_path (Optional[str]): Path to SSL private key file
         ssl_port (int): Port for HTTPS connections (default: 9000)
     """
     model_config = ConfigDict(extra='forbid')
-    
-    enabled: bool = Field(default=True, description="Enable web management interface")
+
     port: int = Field(default=1985, ge=1024, le=65535, description="HTTP port for web interface")
-    host: str = Field(default="0.0.0.0", description="Host to bind web interface to")
-    jwt_secret: Optional[str] = Field(default=None, description="Secret for JWT tokens (auto-generated if None)")
-    auth_enabled: bool = Field(default=False, description="Require authentication for web interface")
-    username: Optional[str] = Field(default=None, description="Basic auth username")
-    password: Optional[str] = Field(default=None, description="Basic auth password")
     ssl_enabled: bool = Field(default=False, description="Enable HTTPS for web interface")
     ssl_cert_path: Optional[str] = Field(default=None, description="Path to SSL certificate file")
     ssl_key_path: Optional[str] = Field(default=None, description="Path to SSL private key file")
     ssl_port: int = Field(default=9000, ge=1024, le=65535, description="HTTPS port for web interface")
-
-    @model_validator(mode='after')
-    def validate_auth(self) -> 'WebInterfaceConfig':
-        """Validate authentication settings when enabled."""
-        if self.auth_enabled:
-            if not self.username or not self.password:
-                raise ValueError("Username and password required when auth is enabled")
-        return self
 
 
 # ==================== SSL/TLS CONFIGURATION ====================
@@ -910,7 +913,6 @@ class SSLConfig(BaseModel):
 
     **Security Headers:**
         - HSTS: Forces browsers to use HTTPS for all future connections
-        - force_https: Redirects all HTTP requests to HTTPS
 
     Attributes:
         enabled (bool): Whether SSL is enabled for the server
@@ -920,9 +922,10 @@ class SSLConfig(BaseModel):
         chain_path (Optional[str]): Path to certificate chain file (PEM only)
         pfx_password (Optional[str]): Password for PFX file (PFX only)
         port (int): HTTPS port to listen on (default: 9000)
-        force_https (bool): Redirect all HTTP to HTTPS
-        hsts_enabled (bool): Enable HTTP Strict Transport Security
-        hsts_max_age (int): HSTS max-age in seconds (default: 1 year)
+        hsts_enabled (bool): Send Strict-Transport-Security on the web interface's HTTPS responses. Off by default:
+            a browser that has seen it refuses to let its user past a self-signed certificate's warning. A save
+            applies to the next response.
+        hsts_max_age (int): HSTS max-age in seconds (default: 1 year; 0 tells browsers to forget it)
 
     Example:
         ```python
@@ -934,7 +937,6 @@ class SSLConfig(BaseModel):
             key_path="/app/certs/key.pem",
             chain_path="/app/certs/chain.pem",
             port=9000,
-            force_https=True,
             hsts_enabled=True
         )
 
@@ -944,8 +946,7 @@ class SSLConfig(BaseModel):
             cert_type="pfx",
             cert_path="/app/certs/certificate.pfx",
             pfx_password="certificate_password",
-            port=443,
-            force_https=True
+            port=443
         )
 
         # Disabled SSL (HTTP only)
@@ -961,7 +962,6 @@ class SSLConfig(BaseModel):
     chain_path: Optional[str] = Field(default=None, description="Path to certificate chain file (PEM only)")
     pfx_password: Optional[str] = Field(default=None, description="Password for PFX file (PFX only)")
     port: int = Field(default=9000, ge=1024, le=65535, description="HTTPS port")
-    force_https: bool = Field(default=False, description="Redirect HTTP to HTTPS")
     hsts_enabled: bool = Field(default=False, description="Enable HSTS header")
     hsts_max_age: int = Field(default=31536000, ge=0, description="HSTS max-age in seconds")
 
@@ -1022,15 +1022,13 @@ class MetadataServiceConfig(BaseModel):
     Attributes:
         enabled (bool): Whether this metadata service should be used
         api_key (Optional[str]): API key for authentication (service-specific)
-        base_url (str): Base URL for the service API
 
     Example:
         ```python
         # OMDb configuration
         omdb = MetadataServiceConfig(
             enabled=True,
-            api_key="your-omdb-key",
-            base_url="http://www.omdbapi.com/"
+            api_key="your-omdb-key"
         )
         ```
     """
@@ -1038,29 +1036,16 @@ class MetadataServiceConfig(BaseModel):
 
     enabled: bool = Field(default=False, description="Whether metadata service is enabled")
     api_key: Optional[str] = Field(default=None, description="API key for the service")
-    base_url: Optional[str] = Field(default=None, description="Accepted and not read; each client uses its "
-                                                              "library's own address")
 
 
 class TVDBConfig(BaseModel):
     """
-    Enhanced TVDB configuration supporting both licensed and subscriber models.
-
-    TVDB (The TV Database) has a more complex authentication system than other
-    metadata services, supporting both subscriber pins and licensed access modes.
-
-    **Understanding TVDB's Authentication Model:**
-        TVDB offers different access levels:
-        - Free: Limited access with API key only
-        - Subscriber: Enhanced access with API key + subscriber PIN
-        - Licensed: Commercial access with different authentication
+    TVDB configuration. TVDB logs in with the API key and, for a user-supported key, the subscriber PIN.
 
     Attributes:
         enabled (bool): Whether TVDB service is enabled
         api_key (Optional[str]): TVDB API key
-        subscriber_pin (Optional[str]): Subscriber PIN for enhanced access
-        base_url (str): TVDB API base URL
-        access_mode (str): Access mode (auto, subscriber, licensed)
+        subscriber_pin (Optional[str]): Subscriber PIN, which a user-supported key needs
 
     Example:
         ```python
@@ -1068,8 +1053,7 @@ class TVDBConfig(BaseModel):
         tvdb = TVDBConfig(
             enabled=True,
             api_key="your-tvdb-key",
-            subscriber_pin="your-pin",
-            access_mode="subscriber"
+            subscriber_pin="your-pin"
         )
         ```
     """
@@ -1078,8 +1062,6 @@ class TVDBConfig(BaseModel):
     enabled: bool = Field(default=False, description="Whether TVDB is enabled")
     api_key: Optional[str] = Field(default=None, description="TVDB API key")
     subscriber_pin: Optional[str] = Field(default=None, description="TVDB subscriber PIN")
-    base_url: str = Field(default="https://api4.thetvdb.com/v4/", description="TVDB API base URL")
-    access_mode: str = Field(default="auto", description="Access mode (auto, subscriber, licensed)")
 
     # noinspection PyDecorator
     @field_validator('api_key', 'subscriber_pin')
@@ -1102,27 +1084,6 @@ class TVDBConfig(BaseModel):
         if not v.strip():
             return None
         return v.strip()
-
-    # noinspection PyDecorator
-    @field_validator('access_mode')
-    @classmethod
-    def validate_access_mode(cls, v: str) -> str:
-        """
-        Validate TVDB access mode against allowed values.
-
-        Args:
-            v (str): Access mode to validate
-
-        Returns:
-            str: Lowercase access mode
-
-        Raises:
-            ValueError: If access mode is not recognized
-        """
-        valid_modes = ['auto', 'subscriber', 'licensed']
-        if v.lower() not in valid_modes:
-            raise ValueError(f"Access mode must be one of: {valid_modes}")
-        return v.lower()
 
 
 class MetadataServicesConfig(BaseModel):
@@ -1151,8 +1112,8 @@ class MetadataServicesConfig(BaseModel):
         ```python
         metadata_services = MetadataServicesConfig(
             enabled=True,
-            omdb=MetadataServiceConfig(enabled=True, api_key="omdb-key", base_url="..."),
-            tmdb=MetadataServiceConfig(enabled=True, api_key="tmdb-key", base_url="..."),
+            omdb=MetadataServiceConfig(enabled=True, api_key="omdb-key"),
+            tmdb=MetadataServiceConfig(enabled=True, api_key="tmdb-key"),
             tvdb=TVDBConfig(enabled=True, api_key="tvdb-key", subscriber_pin="pin"),
             cache_duration_hours=72,         # Cache ratings for 3 days
             tvdb_cache_ttl_hours=24,        # Cache TVDB metadata for 1 day
@@ -1166,20 +1127,8 @@ class MetadataServicesConfig(BaseModel):
     enabled: bool = Field(default=True, description="Global metadata services enabled flag")
 
     # Individual service configurations
-    omdb: MetadataServiceConfig = Field(
-        default_factory=lambda: MetadataServiceConfig(
-            enabled=False,
-            api_key=None,
-            base_url="http://www.omdbapi.com/"
-        )
-    )
-    tmdb: MetadataServiceConfig = Field(
-        default_factory=lambda: MetadataServiceConfig(
-            enabled=False,
-            api_key=None,
-            base_url="https://api.themoviedb.org/3/"
-        )
-    )
+    omdb: MetadataServiceConfig = Field(default_factory=MetadataServiceConfig)
+    tmdb: MetadataServiceConfig = Field(default_factory=MetadataServiceConfig)
     tvdb: TVDBConfig = Field(
         default_factory=lambda: TVDBConfig(
             enabled=False,
@@ -1391,8 +1340,9 @@ class ConfigurationValidator:
         """
         Validate configuration file data as the application runs it.
 
-        Works on a copy, so config_data stays exactly what the file holds: the environment
-        overrides and watch_changes defaults are applied to the copy, every secret holding the
+        Works on a copy, so config_data stays exactly what the file holds: the retired settings are
+        removed from the copy, the first time in this process with a log line naming them, the
+        environment overrides and watch_changes defaults are applied, every secret holding the
         config API's placeholder is unset, and the result is validated.
 
         Args:
@@ -1405,6 +1355,11 @@ class ConfigurationValidator:
             ValidationError: If the configuration is invalid
         """
         effective = copy.deepcopy(config_data)
+        unreported = [name for name in drop_retired_settings(effective) if name not in REPORTED_RETIRED_SETTINGS]
+        if unreported:
+            REPORTED_RETIRED_SETTINGS.update(unreported)
+            self.logger.info(f"config.json sets {', '.join(unreported)}, which Jellynouncer no longer reads; they "
+                             f"are ignored, and saving the Configuration page removes them from the file")
         self._apply_env_overrides(effective)
         self._ensure_watch_changes_defaults(effective)
         self._unset_placeholder_secrets(effective)
@@ -1503,8 +1458,9 @@ class ConfigurationValidator:
 
             # Server configuration overrides
             'LOG_LEVEL': ['server', 'log_level'],
-            'HOST': ['server', 'host'],
             'PORT': ['server', 'port'],
+            'DATA_DIR': ['server', 'data_dir'],
+            'LOG_DIR': ['server', 'log_dir'],
 
             # Database configuration overrides
             'DATABASE_PATH': ['database', 'path'],

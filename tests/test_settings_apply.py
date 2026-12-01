@@ -19,7 +19,7 @@ GENERAL = "https://discord.com/api/webhooks/1/general"
 MOVIES = "https://discord.com/api/webhooks/2/movies"
 ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL",
                  "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV", "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY",
-                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "HOST", "PORT")
+                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "PORT")
 
 
 def saved_settings(tmp_path):

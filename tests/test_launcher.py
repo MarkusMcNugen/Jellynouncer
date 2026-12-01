@@ -1,6 +1,5 @@
 """The launcher stops both services and exits 1 when one dies on its own, shuts down without an error when a stop
-signal ended a service, takes the log directory from LOG_DIR wherever it runs, and starts the webhook service on
-the port its configuration names."""
+signal ended a service, and starts the webhook service on the port its configuration names."""
 import json
 import logging
 import signal
@@ -79,9 +78,3 @@ def test_a_service_ended_by_a_stop_signal_is_a_shutdown_not_a_crash():
     service.supervise()
 
     assert service.shutdowns == 1
-
-
-def test_log_dir_is_used_outside_the_container_too(monkeypatch, tmp_path):
-    monkeypatch.setenv("LOG_DIR", str(tmp_path))
-
-    assert main.log_directory() == str(tmp_path)

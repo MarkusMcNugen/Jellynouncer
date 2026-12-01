@@ -949,15 +949,10 @@ def get_web_logger(name: str = "jellynouncer.web") -> logging.Logger:
     """
     # Ensure the web logger is set up
     if not logging.getLogger("jellynouncer.web").handlers:
-        # Get log level from environment or use INFO as default
-        log_level = os.environ.get("LOG_LEVEL", "INFO")
-        log_dir = os.environ.get("LOG_DIR", "/app/logs")
-        
-        # If running outside Docker, use local logs directory
-        if not os.path.exists('/.dockerenv'):
-            log_dir = "logs"
-        
-        setup_web_logging(log_level, log_dir)
+        # Until a process sets its logging up from the configuration: LOG_LEVEL and LOG_DIR, or the defaults.
+        # Imported here: config_models imports this module.
+        from .config_models import logging_settings
+        setup_web_logging(*logging_settings())
     
     # Get the specific logger
     logger = logging.getLogger(name)

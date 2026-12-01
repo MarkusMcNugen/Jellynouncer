@@ -1,8 +1,9 @@
 """The rate limiter and fail2ban key requests by the client address uvicorn resolved, which takes forwarding headers
 from trusted proxies only; both services start uvicorn with those proxies; and the web app's security headers carry
-its HSTS and Content-Security-Policy."""
+its HSTS, while it is on, and its Content-Security-Policy."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, Request
@@ -129,14 +130,16 @@ def test_both_services_start_uvicorn_with_the_trusted_proxies(monkeypatch):
     ]
 
 
-async def test_hsts_covers_this_host_only_and_the_policy_keeps_scripts_and_requests_on_the_page_origin():
+async def test_hsts_covers_this_host_only_and_the_policy_keeps_scripts_and_requests_on_the_page_origin(monkeypatch):
+    monkeypatch.setattr(web_api.web_service, "config",
+                        SimpleNamespace(ssl=SimpleNamespace(hsts_enabled=True, hsts_max_age=31536000)))
     app = FastAPI()
 
     @app.get("/")
     async def page():
         return {}
 
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, hsts_header=web_api.hsts_header)
 
     _, headers, _ = await call(app, "/", INTERNET_CLIENT, scheme="https")
 

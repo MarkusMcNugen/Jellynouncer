@@ -33,18 +33,6 @@ export const configDescriptions = {
         url: "Dedicated webhook for music and audio content.",
         enabled: "Route music notifications to this dedicated channel.",
       }
-    },
-    routing: {
-      enabled: "Enable content-based routing to different Discord channels.",
-      movie_types: "Jellyfin item types to route to movies webhook.",
-      tv_types: "Jellyfin item types to route to TV webhook.",
-      music_types: "Jellyfin item types to route to music webhook.",
-      fallback_webhook: "Which webhook to use when content type doesn't match routing rules."
-    },
-    rate_limit: {
-      requests_per_period: "Maximum Discord API requests per time period.",
-      period_seconds: "Time period for rate limit calculation.",
-      channel_limit_per_minute: "Discord's per-channel message limit. Don't exceed 30/min."
     }
   },
   
@@ -73,18 +61,15 @@ export const configDescriptions = {
     enabled: "Enable external metadata fetching for richer notifications.",
     omdb: {
       enabled: "Fetch IMDb ratings and additional movie data.",
-      api_key: "OMDb API key from omdbapi.com (1000 free requests/day).",
-      base_url: "OMDb API endpoint. Rarely needs changing."
+      api_key: "OMDb API key from omdbapi.com (1000 free requests/day)."
     },
     tmdb: {
       enabled: "Fetch movie and TV show metadata, posters, and overviews.",
-      api_key: "TMDb API key from themoviedb.org (free with account).",
-      base_url: "TMDb API endpoint. Rarely needs changing."
+      api_key: "TMDb API key from themoviedb.org (free with account)."
     },
     tvdb: {
       enabled: "Fetch detailed TV series and episode information.",
       api_key: "TVDb API key from thetvdb.com (requires subscription).",
-      base_url: "TVDb API v4 endpoint.",
       subscriber_pin: "TVDb subscriber PIN for premium features."
     },
     cache_duration_hours: "How long to cache metadata before refreshing.",
@@ -95,50 +80,32 @@ export const configDescriptions = {
   },
   
   server: {
-    host: "Network interface to bind. Use 0.0.0.0 for all interfaces.",
     port: "Port for webhook service. Jellyfin sends webhooks here.",
     log_level: "Logging verbosity: DEBUG (everything), INFO (normal), WARNING (issues), ERROR (problems only).",
     run_mode: "Which services to run: all (both), webhook (notifications only), web (interface only).",
-    development_mode: "Enable development features like debug endpoints and verbose errors.",
-    show_docker_interfaces: "Display Docker network interfaces in logs and UI. Useful for container debugging.",
     force_color_output: "Force colored console output even in non-TTY environments like Docker logs.",
     disable_color_output: "Disable all colored output for compatibility with log parsers."
   },
   
   web_interface: {
-    enabled: "Enable web management interface on separate port.",
-    host: "Network interface for web UI. Use 0.0.0.0 for all interfaces.",
     port: "Port for web interface. Access UI at this port.",
     auth_enabled: "Require login to access web interface. Recommended for internet exposure.",
-    require_webhook_auth: "Require a webhook API key on every webhook from Jellyfin, sent as the header Authorization: ApiKey <key>.",
-    jwt_secret: "Secret key for token signing. Auto-generated if empty. Keep this secure!",
-    username: "Admin username for web interface login.",
-    password: "Admin password. Will be hashed before storage."
+    require_webhook_auth: "Require a webhook API key on every webhook from Jellyfin, sent as the header Authorization: ApiKey <key>."
   },
-  
+
   database: {
     path: "SQLite database location. Stores media history and change detection.",
     vacuum_interval_hours: "How often to optimize database storage.",
-    wal_mode: "Write-Ahead Logging for better concurrent access. Keep enabled.",
-    busy_timeout_ms: "Maximum wait time for database locks.",
-    cache_size: "Database cache size in pages. Higher = more RAM, better performance.",
-    synchronous: "Durability vs performance trade-off. NORMAL is balanced."
+    wal_mode: "Write-Ahead Logging for better concurrent access. Keep enabled."
   },
-  
-  sync: {
-    enabled: "Enable periodic library synchronization to catch missed webhooks.",
-    interval_minutes: "How often to sync with Jellyfin library.",
-    batch_size: "Items to process per database transaction.",
-    max_retries: "Maximum sync attempts before giving up.",
-    libraries: "Specific library IDs to sync. Empty = all libraries."
-  },
-  
+
   ssl: {
     enabled: "Enable HTTPS for web interface. Required for internet exposure.",
     cert_path: "Path to SSL certificate file (PEM format).",
     key_path: "Path to SSL private key file (PEM format).",
-    pfx_path: "Path to PFX/PKCS12 certificate bundle (alternative to separate files).",
     pfx_password: "Password for PFX certificate file.",
+    hsts_enabled: "Tell browsers to reach the web interface only over HTTPS, for the max-age below. Leave off with a self-signed certificate: a browser that has seen HSTS refuses to let you past that certificate's warning.",
+    hsts_max_age: "How long, in seconds, a browser keeps to HTTPS after seeing HSTS. 31536000 is a year; 0 tells browsers to forget it.",
     port: "HTTPS port for secure web interface."
   },
   
@@ -154,16 +121,4 @@ export const configDescriptions = {
     new_items_grouped_template: "Template for smart grouped new items. Intelligently batches similar content.",
     upgraded_items_grouped_template: "Template for smart grouped upgrades. Intelligently batches similar upgrades."
   }
-};
-
-// Shorter descriptions for inline use
-export const quickDescriptions = {
-  "Enable Web Interface": "Run the management dashboard on a separate port",
-  "Require Authentication": "Protect the web interface with username/password",
-  "Require Webhook Authentication": "Jellyfin must send Bearer token with webhooks",
-  "Enable SSL/TLS": "Use HTTPS for secure connections",
-  "Enable Routing": "Send different content types to different Discord channels",
-  "Enable Sync": "Periodically check Jellyfin library for missed items",
-  "Filter Renames": "Ignore mass rename events that spam notifications",
-  "Filter Deletes": "Don't notify when content is removed from library"
 };

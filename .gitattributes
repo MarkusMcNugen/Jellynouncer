@@ -1,0 +1,2 @@
+# Shell scripts run inside the Linux image, where a carriage return in the shebang line stops them running
+*.sh text eol=lf

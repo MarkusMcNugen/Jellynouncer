@@ -46,6 +46,13 @@ def test_the_image_and_the_compose_file_leave_the_server_settings_to_config_json
     assert not (compose_variables | image_variables) & {"PORT", "HOST", "LOG_LEVEL", "JELLYNOUNCER_RUN_MODE"}
 
 
+def test_shell_scripts_check_out_with_unix_line_endings():
+    attribute = subprocess.run(["git", "check-attr", "eol", "docker-entrypoint.sh"], cwd=ROOT,
+                               capture_output=True, text=True).stdout
+
+    assert attribute.strip().endswith("eol: lf")
+
+
 def test_the_compose_file_keeps_the_image_health_check():
     assert "healthcheck" not in yaml.safe_load(COMPOSE_FILE.read_text())["services"]["jellynouncer"]
 

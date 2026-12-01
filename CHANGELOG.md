@@ -75,6 +75,7 @@ What changed in each Jellynouncer release.
 - Jellyfin lists Jellynouncer under the configured client and device names.
 - The database is compacted every `database.vacuum_interval_hours`; it was weekly whatever the setting.
 - `TVDB_CACHE_TTL_HOURS` no longer stops the service at startup, `OMDB_API_KEY` and `TMDB_API_KEY` work on a configuration without a `metadata_services` section, and a TMDb key saved in the web interface is no longer replaced by the running one.
+- An image built from a Windows checkout starts: shell scripts keep Unix line endings on every checkout.
 - `LICENSE` holds the MIT license text.
 
 ### Removed

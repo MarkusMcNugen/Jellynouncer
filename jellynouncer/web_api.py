@@ -29,6 +29,7 @@ License: MIT
 import os
 import re
 import sys
+import hashlib
 import json
 import secrets
 import asyncio
@@ -74,6 +75,8 @@ from jellynouncer.template_files import (
 
 # Constants
 WEB_DB_PATH = "data/web_interface.db"
+# The configuration file, relative to the working directory: /app/config/config.json in the container
+CONFIG_FILE = Path("config/config.json")
 JWT_SECRET_KEY = jwt_secret()
 JWT_ALGORITHM = "HS256"
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES = 30
@@ -511,6 +514,7 @@ class WebInterfaceService:
     def __init__(self, webhook_service: Optional[WebhookService] = None):
         self.webhook_service = webhook_service
         self.config = None
+        self._config_digest: Optional[str] = None  # SHA-256 of the config.json contents self.config was read from
         self.jellyfin = None  # Own Jellyfin client for web interface
         self.db = None  # Own database connection for web interface
         self.web_db = WebDatabaseManager()
@@ -1022,10 +1026,19 @@ class WebInterfaceService:
         return OverviewStats(**stats)
     
     async def get_config(self, include_sensitive: bool = False) -> Dict[str, Any]:
-        """Get current configuration"""
-        if not self.config:
-            validator = ConfigurationValidator()
-            self.config = validator.load_and_validate_config()
+        """The configuration as config.json holds it, with its secrets masked unless include_sensitive. The file is
+        read again whenever its contents changed since it was last read here, as a restore or an edit by hand
+        changes them; contents that do not validate leave the configuration last read."""
+        try:
+            contents = CONFIG_FILE.read_bytes()
+            digest = hashlib.sha256(contents).hexdigest()
+            if self.config is None or digest != self._config_digest:
+                self.config = ConfigurationValidator().validate_config_data(json.loads(contents))
+                self._config_digest = digest
+        except (OSError, ValueError) as error:
+            if self.config is None:
+                raise
+            self.logger.warning(f"config.json could not be read again ({error}); showing the configuration last read")
         
         config_dict = self.config.model_dump()
         

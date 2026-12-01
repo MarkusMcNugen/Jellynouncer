@@ -98,6 +98,17 @@ async def test_saving_the_config_page_unchanged_keeps_every_stored_secret(config
     assert web_api.web_service.config.web_interface.password == "web-password"
 
 
+async def test_the_config_page_shows_a_configuration_restored_or_edited_since_it_was_read(config_file, tmp_path):
+    stored = stored_config(tmp_path)
+    await open_config_page(config_file, stored)
+    stored["server"]["log_level"] = "DEBUG"
+    config_file.write_text(json.dumps(stored), encoding="utf-8")
+
+    page = await web_api.get_config(current_user=None)
+
+    assert page["server"]["log_level"] == "DEBUG"
+
+
 async def test_the_config_page_shows_the_security_settings_in_force(config_file, tmp_path):
     stored = stored_config(tmp_path)
     stored["web_interface"]["auth_enabled"] = False

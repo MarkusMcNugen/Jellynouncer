@@ -267,7 +267,7 @@ const Layout = () => {
                   © 2024 Jellynouncer - Made with ☕ by Mark Newton
                 </p>
                 <p className="text-sm text-gray-500 dark:text-gray-400">
-                  Version {packageJson.version || '1.0.0'}
+                  Version {packageJson.version}
                 </p>
               </div>
               <div className="flex items-center space-x-4">

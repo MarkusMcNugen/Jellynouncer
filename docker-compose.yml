@@ -97,7 +97,7 @@ services:
     # Labels for container management
     labels:
       - "com.jellynouncer.description=Media notification service for Jellyfin"
-      - "com.jellynouncer.version=1.0.0"
+      - "com.jellynouncer.version=2.0.0"
       - "com.jellynouncer.webhook.port=1984"
       - "com.jellynouncer.web.port=1985"
 

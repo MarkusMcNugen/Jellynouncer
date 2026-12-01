@@ -3,6 +3,7 @@ import { useAuthStore } from './stores/authStore'
 import { useEffect, useState, lazy, Suspense } from 'react'
 import logger from './services/logger'
 import RouteLogger from './components/RouteLogger'
+import packageJson from '../package.json'
 import withLifecycleLogging from './utils/withLifecycleLogging'
 
 // Keep Layout and Login as regular imports (needed immediately)
@@ -40,7 +41,7 @@ function App() {
   useEffect(() => {
     // Log app initialization with more details
     logger.info('[App] Jellynouncer Web Interface initializing', {
-      version: '1.0.0',
+      version: packageJson.version,
       environment: import.meta.env.MODE,
       url: window.location.href,
       userAgent: navigator.userAgent,

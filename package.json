@@ -1,7 +1,7 @@
 {
   "name": "jellynouncer",
-  "version": "1.0.0",
-  "description": "<div align=\"center\">\r   <img src=\"images/Jellynouncer_Full.png\" alt=\"Jellynouncer Logo\" width=\"50%\">",
+  "version": "2.0.0",
+  "description": "Discord notifications for what changes in a Jellyfin library.",
   "main": "index.js",
   "scripts": {},
   "repository": {
@@ -9,8 +9,8 @@
     "url": "git+https://github.com/MarkusMcNugen/Jellynouncer.git"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Mark Newton",
+  "license": "MIT",
   "type": "commonjs",
   "bugs": {
     "url": "https://github.com/MarkusMcNugen/Jellynouncer/issues"

@@ -39,7 +39,6 @@ Classes:
 
     Author: Mark Newton
     Project: Jellynouncer
-    Version: 1.0.0
     License: MIT
 """
 

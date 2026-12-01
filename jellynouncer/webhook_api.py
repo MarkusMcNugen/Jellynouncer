@@ -67,7 +67,6 @@ Dependencies:
 
 Author: Mark Newton
 Project: Jellynouncer
-Version: 1.0.0
 License: MIT
 """
 
@@ -89,6 +88,7 @@ from fastapi.exceptions import RequestValidationError
 import uvicorn
 
 # Import our custom modules
+from jellynouncer import __version__
 from jellynouncer.web_database import WebDatabaseManager
 from jellynouncer.webhook_models import WebhookPayload
 from jellynouncer.webhook_service import WebhookService
@@ -245,7 +245,7 @@ async def lifespan(app_instance: FastAPI):
 app = FastAPI(
     title="Jellynouncer",
     description="Intermediary Discord webhook service for Jellyfin media notifications",
-    version="1.0.0",
+    version=__version__,
     lifespan=lifespan
 )
 
@@ -641,7 +641,7 @@ async def service_statistics():
         stats["timestamp"] = datetime.now(timezone.utc).isoformat()
         stats["service_info"] = {
             "name": "Jellynouncer",
-            "version": "1.0.0",
+            "version": __version__,
             "author": "Mark Newton"
         }
 

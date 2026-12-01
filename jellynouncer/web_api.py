@@ -23,7 +23,6 @@ Security Features:
 
 Author: Mark Newton
 Project: Jellynouncer Web Interface
-Version: 1.0.0
 License: MIT
 """
 
@@ -52,6 +51,7 @@ import jwt
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
+from jellynouncer import __version__
 from jellynouncer.backup_manager import BackupManager, BackupPaths
 from jellynouncer.config_models import (
     ConfigurationValidator, HIDDEN, is_discord_webhook_url, is_placeholder, secret_slots, validation_error_summary
@@ -1290,7 +1290,7 @@ async def lifespan(app_instance: FastAPI):
 app = FastAPI(
     title="Jellynouncer Web Interface",
     description="Web management interface for Jellynouncer",
-    version="1.0.0",
+    version=__version__,
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None

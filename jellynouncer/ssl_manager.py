@@ -9,7 +9,6 @@ web interface's SSL settings write.
 
 Author: Mark Newton
 Project: Jellynouncer
-Version: 1.0.0
 License: MIT
 """
 

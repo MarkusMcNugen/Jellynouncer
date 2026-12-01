@@ -1,13 +1,12 @@
 #!/bin/bash
 #
-# JellyNotify Docker Container Initialization Script
+# Jellynouncer Docker Container Initialization Script
 # Entrypoint script with advanced error handling and logging
 #
 # Compatible with: Debian 12 (Bookworm) - Bash 5.2.15+
 # Author: Mark Newton
-# Version: 1.0.0
 #
-# This script initializes the JellyNotify Docker container environment with:
+# This script initializes the Jellynouncer Docker container environment with:
 # - Multi-level logging system with automatic rotation
 # - Comprehensive error handling and recovery
 # - JSON configuration management with validation
@@ -129,7 +128,8 @@ export LANG=C
 
 # Script metadata
 readonly SCRIPT_NAME="docker-entrypoint.sh"
-readonly SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' /app/jellynouncer/__init__.py 2>/dev/null || true)"
+readonly SCRIPT_VERSION="${SCRIPT_VERSION:-unknown}"
 readonly SCRIPT_PID=$$
 
 # Logging configuration
@@ -193,7 +193,7 @@ init_debug_logging() {
         # Initialize debug log file with header
         {
             echo "========================================================================"
-            echo "JellyNotify Docker Entrypoint Debug Log - Started $(date)"
+            echo "Jellynouncer Docker Entrypoint Debug Log - Started $(date)"
             echo "Script: ${SCRIPT_NAME} v${SCRIPT_VERSION}"
             echo "PID: ${SCRIPT_PID}"
             echo "Host: $(hostname 2>/dev/null || echo 'unknown')"
@@ -831,7 +831,7 @@ main() {
     # Register cleanup handlers
     register_cleanup
 
-    log_info "Starting JellyNotify Docker container initialization v${SCRIPT_VERSION}" "${component}"
+    log_info "Starting Jellynouncer Docker container initialization v${SCRIPT_VERSION}" "${component}"
     log_info "Process ID: ${SCRIPT_PID}" "${component}"
     log_info "Bash version: ${BASH_VERSION}" "${component}"
 
@@ -884,7 +884,7 @@ main() {
         exit 1
     fi
 
-    log_success "JellyNotify container initialization completed successfully" "${component}"
+    log_success "Jellynouncer container initialization completed successfully" "${component}"
     log_info "Starting application..." "${component}"
 
     # Execute the main command passed to the script with proper user context

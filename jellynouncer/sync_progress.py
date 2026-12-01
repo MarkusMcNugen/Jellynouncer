@@ -12,8 +12,9 @@ Features:
 - Dynamic error coloring based on batch size
 - Emoji support detection and fallback
 
-Author: Assistant
-Version: 1.0.0
+Author: Mark Newton
+Project: Jellynouncer
+License: MIT
 """
 
 import os

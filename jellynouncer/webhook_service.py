@@ -15,7 +15,6 @@ Classes:
 
 Author: Mark Newton
 Project: Jellynouncer
-Version: 1.0.0
 License: MIT
 """
 
@@ -30,6 +29,7 @@ from typing import Dict, Any, Optional
 import aiohttp
 import aiosqlite
 
+from . import __version__
 from .config_models import AppConfig, ConfigurationValidator
 from .webhook_models import WebhookPayload
 from .database_models import DatabaseItem
@@ -812,7 +812,7 @@ class WebhookService:
 
             stats = {
                 "service": {
-                    "version": "1.0.0",
+                    "version": __version__,
                     "uptime_seconds": round(uptime_seconds, 2),
                     "sync_in_progress": self.sync_in_progress,
                     "initial_sync_complete": self.initial_sync_complete

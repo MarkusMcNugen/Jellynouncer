@@ -2,7 +2,7 @@
 
 What changed in each Jellynouncer release.
 
-## Unreleased
+## 2.0.0
 
 ### Upgrading
 

@@ -69,6 +69,7 @@ What changed in each Jellynouncer release.
 - The notification history lists every notification of its window; it stopped at 1,000.
 - `GET /api/logs/recent` returns the web interface's log up to its `limit`.
 - TVDB logs in with the subscriber PIN, so a user-supported key works, and uses `tvdb_cache_ttl_hours`, `request_timeout_seconds` and `retry_attempts`.
+- A notification over Discord's size limits, a large group above all, is shortened to fit instead of refused and lost.
 - Cached ratings expire after `cache_duration_hours`.
 - TVDB logs in again when it stops accepting its token, instead of failing every lookup until a restart, and a TVDB rate limit holds a notification for at most `rate_limit_wait_seconds`, 60 by default and set under Configuration → External APIs, where it could hold one for an hour. The TVDB subscriber PIN can be entered there too.
 - Jellyfin lists Jellynouncer under the configured client and device names.

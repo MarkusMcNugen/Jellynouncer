@@ -84,6 +84,7 @@ What changed in each Jellynouncer release.
 - A new install names itself Jellynouncer to Jellyfin, and leaves the HTTPS private key and the logs out of its backups and color codes out of its container log, as the configuration guide documents; the shipped `config.json` still said JellyNotify and turned all three on.
 - The overview reports the library database's size and the data directory's disk usage; it measured a database file that does not exist.
 - The Configuration page shows the default notification colors when `config.json` sets none.
+- The container no longer makes an empty `certificates` folder, owned by root, in the data directory; HTTPS files are kept in its `ssl` folder.
 - `LICENSE` holds the MIT license text.
 
 ### Removed

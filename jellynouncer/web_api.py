@@ -55,8 +55,8 @@ from cryptography.hazmat.primitives import serialization
 from jellynouncer import __version__
 from jellynouncer.backup_manager import BackupManager, backup_paths
 from jellynouncer.config_models import (
-    ConfigurationValidator, HIDDEN, drop_retired_settings, is_discord_webhook_url, is_placeholder, logging_settings,
-    secret_slots, validation_error_summary
+    ConfigurationValidator, HIDDEN, data_directory, drop_retired_settings, is_discord_webhook_url, is_placeholder,
+    logging_settings, secret_slots, validation_error_summary
 )
 from jellynouncer.database_manager import DatabaseManager
 from jellynouncer.jellyfin_api import JellyfinAPI
@@ -1252,6 +1252,12 @@ def hsts_header() -> Optional[str]:
         return None
     return f"max-age={config.ssl.hsts_max_age}"
 
+
+def fail2ban_database() -> str:
+    """The database failed sign-ins and bans are kept in, fail2ban.db in server.data_dir. Fail2BanMiddleware asks
+    for it when the first request arrives, once the configuration has loaded."""
+    return str(Path(data_directory(web_service.config)) / "fail2ban.db")
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     """Manage application lifecycle"""
@@ -1352,6 +1358,7 @@ security_config = {
     "ban_duration": 30,
     "exempt_paths": ["/webhook", "/health", "/api/health", "/api/auth/status", "/api/overview", "/api/config"],
     "hsts_header": hsts_header,
+    "fail2ban_db": fail2ban_database,
     "enable_csp": True
 }
 setup_security_middleware(app, security_config)

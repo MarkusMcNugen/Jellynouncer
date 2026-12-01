@@ -17,7 +17,7 @@ import os
 import time
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Union
 from collections import defaultdict, deque
 from pathlib import Path
 import aiosqlite
@@ -213,24 +213,29 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: ASGIApp,
                  max_attempts: int = 5,
                  ban_duration_minutes: int = 30,
-                 db_path: str = "data/fail2ban.db"):
+                 db_path: Union[str, Callable[[], str]] = "data/fail2ban.db"):
         super().__init__(app)
         self.max_attempts = max_attempts
         self.ban_duration = timedelta(minutes=ban_duration_minutes)
-        self.db_path = db_path
-        
+        self._db_path_source = db_path
+        self.db_path: Optional[str] = None  # db_path, or what it returns, once the first request arrives
+
         # In-memory cache for performance
         self.failed_attempts: Dict[str, List[datetime]] = defaultdict(list)
         self.banned_ips: Dict[str, datetime] = {}
-        
-        # Requests wait for the ban database, and the bans it holds, before they are checked
-        self._database_ready = asyncio.create_task(self._init_db())
+
+        # Requests wait for the ban database, and the bans it holds, before they are checked. It is opened when the
+        # first request arrives, after the application has started and loaded its configuration.
+        self._database_ready: Optional[asyncio.Task] = None
         
         # The loop keeps only weak references to tasks, so the middleware holds its cleanup task
         self._cleanup_task = asyncio.create_task(self._cleanup_bans())
     
     async def _init_db(self):
-        """Initialize fail2ban database"""
+        """Opens the ban database at db_path, or at the path a db_path function returns, creating its tables, and
+        loads the bans it holds"""
+        source = self._db_path_source
+        self.db_path = str(source() if callable(source) else source)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         
         async with aiosqlite.connect(self.db_path) as db:
@@ -359,6 +364,8 @@ class Fail2BanMiddleware(BaseHTTPMiddleware):
         logger.warning(f"IP {ip} banned until {ban_end} after {attempt_count} failed attempts")
     
     async def dispatch(self, request: Request, call_next):
+        if self._database_ready is None:
+            self._database_ready = asyncio.create_task(self._init_db())
         await self._database_ready
         ip = client_address(request)
 

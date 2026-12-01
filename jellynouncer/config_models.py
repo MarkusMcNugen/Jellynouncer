@@ -129,6 +129,14 @@ def logging_settings(config: Optional["AppConfig"] = None) -> Tuple[str, str]:
     return os.environ.get("LOG_LEVEL") or defaults.log_level, os.environ.get("LOG_DIR") or defaults.log_dir
 
 
+def data_directory(config: Optional["AppConfig"] = None) -> str:
+    """The data directory: server.data_dir of a loaded configuration, in which DATA_DIR already overrides it;
+    without one, DATA_DIR or the default."""
+    if config is not None:
+        return config.server.data_dir
+    return os.environ.get("DATA_DIR") or ServerConfig().data_dir
+
+
 # Each notification's embed color as a decimal RGB number; a color a configuration leaves out keeps this one
 DEFAULT_COLORS: Dict[str, int] = {
     "new_item": 65280,
@@ -169,8 +177,9 @@ RETIRED_SETTINGS = (
     "backup.notification_on_failure",
 )
 
-# The retired settings this process has already logged as ignored
-REPORTED_RETIRED_SETTINGS: set = set()
+# The retired settings each process has logged as ignored, by process id: a service process forked from the launcher
+# reports again, into the log it has set up, where the launcher's report came before its logging existed
+REPORTED_RETIRED_SETTINGS: Dict[int, set] = {}
 
 
 def drop_retired_settings(config_data: Dict[str, Any]) -> List[str]:
@@ -785,8 +794,8 @@ class ServerConfig(BaseModel):
         port (int): The webhook service's TCP port (1024-65535, avoiding system ports)
         log_level (str): Python logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
         run_mode (str): Which services run: all, webhook or web
-        data_dir (str): The web database, the sign-in token secret, the template cache, the initial-sync marker,
-            the HTTPS files and the version record; DATA_DIR overrides it
+        data_dir (str): The web database, the sign-in token secret, the failed sign-in and ban records, the template
+            cache, the initial-sync marker, the HTTPS files and the version record; DATA_DIR overrides it
         log_dir (str): The launcher's, the webhook service's and the web interface's logs; LOG_DIR overrides it
 
     Example:
@@ -1355,9 +1364,10 @@ class ConfigurationValidator:
             ValidationError: If the configuration is invalid
         """
         effective = copy.deepcopy(config_data)
-        unreported = [name for name in drop_retired_settings(effective) if name not in REPORTED_RETIRED_SETTINGS]
+        reported = REPORTED_RETIRED_SETTINGS.setdefault(os.getpid(), set())
+        unreported = [name for name in drop_retired_settings(effective) if name not in reported]
         if unreported:
-            REPORTED_RETIRED_SETTINGS.update(unreported)
+            reported.update(unreported)
             self.logger.info(f"config.json sets {', '.join(unreported)}, which Jellynouncer no longer reads; they "
                              f"are ignored, and saving the Configuration page removes them from the file")
         self._apply_env_overrides(effective)

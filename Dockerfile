@@ -69,14 +69,12 @@ COPY --from=frontend-builder --chown=jellynouncer:jellynouncer /build/dist /app/
 # Create necessary directories with proper permissions
 RUN mkdir -p \
     /app/data \
-    /app/data/certificates \
     /app/logs \
     /app/config \
     /app/templates \
     /app/web/dist \
     && chown -R jellynouncer:jellynouncer /app \
     && chmod -R 755 /app \
-    && chmod 700 /app/data/certificates \
     && chmod +x /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /app/main.py
 

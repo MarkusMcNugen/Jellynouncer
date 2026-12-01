@@ -91,6 +91,32 @@ async def test_failed_sign_ins_ban_the_client_whatever_address_it_claims(tmp_pat
     assert statuses == [401, 401, 401, 403]
 
 
+async def test_the_ban_database_is_placed_where_the_path_points_when_the_first_request_arrives(tmp_path,
+                                                                                                middleware_tasks):
+    place = {}
+    app = FastAPI()
+
+    @app.get("/api/items")
+    async def items():
+        return {}
+
+    app.add_middleware(Fail2BanMiddleware, db_path=lambda: place["path"])
+    app.middleware_stack = app.build_middleware_stack()
+    place["path"] = str(tmp_path / "data" / "fail2ban.db")
+
+    status, _, _ = await call(app, "/api/items", INTERNET_CLIENT)
+
+    assert status == 200
+    assert (tmp_path / "data" / "fail2ban.db").is_file()
+
+
+def test_the_web_app_keeps_its_ban_database_in_the_data_directory(monkeypatch, tmp_path):
+    [entry] = [entry for entry in web_api.app.user_middleware if entry.cls is Fail2BanMiddleware]
+    monkeypatch.setattr(web_api.web_service, "config", SimpleNamespace(server=SimpleNamespace(data_dir=str(tmp_path))))
+
+    assert entry.kwargs["db_path"]() == str(tmp_path / "fail2ban.db")
+
+
 async def test_a_private_network_proxy_passes_on_the_address_it_was_reached_from():
     app = FastAPI()
 

@@ -68,8 +68,8 @@ def test_every_retired_setting_is_in_the_old_settings():
     assert sorted(name for name in RETIRED_SETTINGS if holds(OLD_SETTINGS, name)) == sorted(RETIRED_SETTINGS)
 
 
-def test_a_configuration_holding_retired_settings_loads_and_the_log_names_them_once(monkeypatch):
-    monkeypatch.setattr(config_models, "REPORTED_RETIRED_SETTINGS", set())
+def report_lines(monkeypatch) -> list:
+    """Validates the old configuration twice and returns the lines the log named retired settings in."""
     logger = ConfigurationValidator().logger
     messages = []
     handler = logging.Handler(logging.INFO)
@@ -78,13 +78,28 @@ def test_a_configuration_holding_retired_settings_loads_and_the_log_names_them_o
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     try:
-        config = ConfigurationValidator().validate_config_data(old_configuration())
+        ConfigurationValidator().validate_config_data(old_configuration())
         ConfigurationValidator().validate_config_data(old_configuration())
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous_level)
+    return [message for message in messages if "no longer reads" in message]
 
-    reports = [message for message in messages if "no longer reads" in message]
+
+def test_a_service_process_forked_after_the_launcher_reported_reports_again_in_its_own_log(monkeypatch):
+    monkeypatch.setattr(config_models, "REPORTED_RETIRED_SETTINGS", {})
+    launcher_reports = report_lines(monkeypatch)
+    monkeypatch.setattr(config_models.os, "getpid", lambda: 4242)
+
+    assert (len(launcher_reports), len(report_lines(monkeypatch))) == (1, 1)
+
+
+def test_a_configuration_holding_retired_settings_loads_and_the_log_names_them_once(monkeypatch):
+    monkeypatch.setattr(config_models, "REPORTED_RETIRED_SETTINGS", {})
+
+    reports = report_lines(monkeypatch)
+    config = ConfigurationValidator().validate_config_data(old_configuration())
+
     assert len(reports) == 1
     assert [name for name in RETIRED_SETTINGS if name not in reports[0]] == []
     assert not holds(config.model_dump(), "discord.routing") and not holds(config.model_dump(), "server.host")

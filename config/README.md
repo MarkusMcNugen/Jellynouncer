@@ -185,7 +185,7 @@ A service is used when it is enabled and has a key. Keys come from [omdbapi.com]
 | `port` | `1984` | the webhook service's port in the container. Set `PORT` instead to move it, which the image's health check follows |
 | `log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process |
 | `run_mode` | `all` | `all`, `webhook` or `web`: which services run. Set `JELLYNOUNCER_RUN_MODE` instead for a single-service container, which the image's health check follows |
-| `data_dir` | `/app/data` | where the web database, the sign-in secret, the template cache, the initial-sync marker, the HTTPS files and the record of the version that last started are kept |
+| `data_dir` | `/app/data` | where the web database, the sign-in secret, the failed sign-in and ban records, the template cache, the initial-sync marker, the HTTPS files and the record of the version that last started are kept |
 | `log_dir` | `/app/logs` | where the launcher, the webhook service and the web interface write their logs, and where the log viewer reads them |
 | `force_color_output`, `disable_color_output` | `false`, `false` | colored log lines on or off; `FORCE_COLOR` and `NO_COLOR` do the same |
 

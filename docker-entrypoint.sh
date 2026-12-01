@@ -144,7 +144,6 @@ readonly DATA_DIR="${APP_ROOT}/data"
 readonly LOGS_DIR="${APP_ROOT}/logs"
 readonly DEFAULTS_DIR="${APP_ROOT}/defaults"
 readonly WEB_DIR="${APP_ROOT}/web"
-readonly CERTS_DIR="${DATA_DIR}/certificates"
 
 # File paths
 readonly CONFIG_FILE="${CONFIG_DIR}/config.json"
@@ -443,7 +442,6 @@ create_required_directories() {
         ["${LOGS_DIR}"]="Application logs directory"
         ["${WEB_DIR}"]="Web interface directory"
         ["${WEB_DIR}/dist"]="Web interface static files"
-        ["${CERTS_DIR}"]="SSL certificates directory"
     )
 
     local created_count=0

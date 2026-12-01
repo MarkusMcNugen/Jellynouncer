@@ -53,6 +53,12 @@ def test_the_entrypoint_finds_the_default_configuration_where_the_image_puts_it(
     assert looked_for == copied_to.rstrip("/") + "/config.json"
 
 
+def test_the_image_makes_no_certificates_folder_the_program_does_not_use():
+    # HTTPS files are kept in the data directory's ssl folder
+    assert "/app/data/certificates" not in DOCKERFILE.read_text(encoding="utf-8")
+    assert "CERTS_DIR" not in (ROOT / "docker-entrypoint.sh").read_text(encoding="utf-8")
+
+
 def test_shell_scripts_check_out_with_unix_line_endings():
     attribute = subprocess.run(["git", "check-attr", "eol", "docker-entrypoint.sh"], cwd=ROOT,
                                capture_output=True, text=True).stdout

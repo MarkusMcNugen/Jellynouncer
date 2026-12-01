@@ -185,10 +185,12 @@ class DatabaseManager:
 
     @asynccontextmanager
     async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
-        """A connection to the database with CONNECTION_PRAGMAS applied, closed when the block ends."""
+        """A connection to the database with CONNECTION_PRAGMAS applied, closed when the block ends. Each pragma's
+        cursor is closed, so no statement is left in progress: VACUUM refuses to run while one is."""
         async with aiosqlite.connect(self.db_path) as db:
             for pragma in CONNECTION_PRAGMAS:
-                await db.execute(pragma)
+                async with db.execute(pragma):
+                    pass
             yield db
 
     async def initialize(self) -> None:

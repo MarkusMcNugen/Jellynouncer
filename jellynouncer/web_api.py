@@ -521,6 +521,7 @@ class WebInterfaceService:
         self.ssl_manager = SSLManager(WEB_DB_PATH)
         self.backup_manager = None  # Will be initialized after config is loaded
         self.stats_refresh: Optional[asyncio.Task] = None  # The running background refresh of the Jellyfin statistics
+        self.periodic_refresh: Optional[asyncio.Task] = None  # The loop refreshing them every 30 minutes
         self.logger = get_web_logger("jellynouncer.web_interface")
         self.logger.debug("Initializing WebInterfaceService")
         
@@ -636,9 +637,18 @@ class WebInterfaceService:
             self.logger.error(f"Failed to load configuration: {e}", exc_info=True)
             raise
         
-        # Start periodic stats refresh task
-        asyncio.create_task(self._periodic_stats_refresh())
+        self.periodic_refresh = asyncio.create_task(self._periodic_stats_refresh())
         self.logger.info("Started periodic Jellyfin stats refresh task")
+
+    async def stop_background_tasks(self) -> None:
+        """Cancels the periodic and the on-demand Jellyfin statistics refreshes and waits for them to end."""
+        for task in (self.periodic_refresh, self.stats_refresh):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
     
     async def _periodic_stats_refresh(self):
         """Periodically refresh Jellyfin stats"""
@@ -1289,13 +1299,7 @@ async def lifespan(app_instance: FastAPI):
         except asyncio.CancelledError:
             pass
     
-    try:
-        # Cleanup tasks if needed
-        logger.debug("Performing cleanup tasks...")
-        # Add any cleanup code here
-        logger.debug("Cleanup complete")
-    except Exception as e:
-        logger.error(f"Error during shutdown: {str(e)}", exc_info=True)
+    await web_service.stop_background_tasks()
 
 
 # Create FastAPI app. The interactive /docs and /redoc pages are off: they load scripts from a CDN, which the

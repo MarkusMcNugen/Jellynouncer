@@ -48,6 +48,7 @@ What changed in each Jellynouncer release.
 - Every post shows every rating it has, IMDb, Rotten Tomatoes, Metacritic, TMDb and TheTVDB, on one line, each linked to the title's page at that source. Rotten Tomatoes and Metacritic pages are found on Wikidata by the title's IMDb id (`metadata_services.wikidata_links`, on by default); without one the link opens the site's search. Templates get them as `item.rating_links`, shown linked by the `rating_line` filter.
 - MDBList, an optional ratings service with a free key from mdblist.com, for current Rotten Tomatoes and Metacritic scores (`metadata_services.mdblist`, or `MDBLIST_API_KEY`). The Configuration page tests its key.
 - Every template can use every field Jellyfin has for an item. `item.jellyfin` holds the whole item under Jellyfin's names, such as `item.jellyfin.OriginalTitle`, and the fields posts commonly use have lowercase names of their own: `item.original_title`, `item.community_rating`, `item.critic_rating`, `item.taglines`, `item.people`, `item.remote_trailers`, `item.external_urls`, `item.provider_ids`, `item.status` and more. New, upgraded, deleted and grouped posts all get them; a deleted item's come from the copy the library sync kept.
+- Images for arm64 as well as amd64, each built and scanned on its own architecture, published to GitHub Container Registry (`ghcr.io/markusmcnugen/jellynouncer`) as well as Docker Hub, tagged with the version (`2.1.0`, `2.1` and `2`) as well as `latest`, and carrying a provenance attestation and an SBOM.
 
 ### Fixed
 

@@ -7,7 +7,7 @@ What scans the image and a server of it, and when. A check fails on any finding 
 
 ## On every build
 
-The **Docker Image CI** workflow builds the image on every push to `main` and runs `tools/security/assess.sh` with `SECURITY_SCOPE=fast` against a server of it before pushing it:
+The **Publish** workflow builds the image for amd64 and arm64, each on a runner of its own architecture, on every push to `main`, on a manual run and every week, and runs `tools/security/assess.sh` with `SECURITY_SCOPE=fast` against a server of each before publishing them:
 
 - Trivy over the image, which fails on a secret, and on a HIGH or CRITICAL vulnerability that has a fixed version, unless `tools/security/trivyignore` waives it.
 - ZAP's baseline scan of both ports, against `tools/security/zap-baseline.conf`.
@@ -15,7 +15,7 @@ The **Docker Image CI** workflow builds the image on every push to `main` and ru
 - nmap, which must find only the webhook service's and the web interface's ports open.
 - The checks of `tools/security/checks.py`, below.
 
-The image is pushed only when every one passes, and the reports are kept with the run as the artifact `security-reports`. A vulnerability published with a fix can stop a push until the image is rebuilt with the fix or the finding is waived with its reason.
+The images are published, to Docker Hub and GitHub Container Registry, only when every check passes for both, and each architecture's reports are kept with the run as the artifact `security-reports-linux-amd64` or `security-reports-linux-arm64`. A vulnerability published with a fix can stop a publish until the image is rebuilt with the fix or the finding is waived with its reason.
 
 ## Before a release
 

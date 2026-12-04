@@ -1,20 +1,20 @@
 <div align="center">
 
-<img src="images/Jellynouncer_Full.png" alt="Jellynouncer logo" width="360"/>
+<img src="https://raw.githubusercontent.com/MarkusMcNugen/Jellynouncer/main/images/Jellynouncer_Full.png" alt="Jellynouncer logo" width="360"/>
 
 # Jellynouncer
 
 **Announces new and upgraded media from your Jellyfin library in Discord: a new movie, episode or album, or a better copy of one you already have (1080p to 4K, SDR to HDR, stereo to surround), with its ratings and artwork, posted to the channel for its kind or its library.**
 
 [![Docker Hub](https://img.shields.io/docker/pulls/markusmcnugen/jellynouncer?style=flat-square)](https://hub.docker.com/r/markusmcnugen/jellynouncer)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](https://github.com/MarkusMcNugen/Jellynouncer/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.15-3776AB.svg?style=flat-square)](https://www.python.org/)
 
-**[Wiki](https://wiki.variablyconstant.com/jellynouncer/)** | [Getting started](https://wiki.variablyconstant.com/jellynouncer/tutorial/Getting-Started/) | [Configuration](https://wiki.variablyconstant.com/jellynouncer/reference/Configuration-Reference/) | [Changelog](CHANGELOG.md)
+**[Wiki](https://wiki.variablyconstant.com/jellynouncer/)** | [Getting started](https://wiki.variablyconstant.com/jellynouncer/tutorial/Getting-Started/) | [Configuration](https://wiki.variablyconstant.com/jellynouncer/reference/Configuration-Reference/) | [Changelog](https://github.com/MarkusMcNugen/Jellynouncer/blob/main/CHANGELOG.md)
 
 <picture>
-<source media="(prefers-color-scheme: dark)" srcset="wiki/static/screenshots/overview-dark.png">
-<img src="wiki/static/screenshots/overview.png" alt="The web interface's Overview page: the items in Jellyfin and how many are synced, the server, the webhooks received and what was announced, and the last 24 hours">
+<source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MarkusMcNugen/Jellynouncer/main/wiki/static/screenshots/overview-dark.png">
+<img src="https://raw.githubusercontent.com/MarkusMcNugen/Jellynouncer/main/wiki/static/screenshots/overview.png" alt="The web interface's Overview page: the items in Jellyfin and how many are synced, the server, the webhooks received and what was announced, and the last 24 hours">
 </picture>
 
 </div>
@@ -153,12 +153,12 @@ Python 3.15 and Node.js 26 are what the image builds with. The backend tests run
 
 ## Wiki
 
-The wiki is at **[wiki.variablyconstant.com/jellynouncer](https://wiki.variablyconstant.com/jellynouncer/)**, built from the pages in [`wiki/content/docs/`](wiki/content/docs/). Its pages are organized by the Diataxis framework:
+The wiki is at **[wiki.variablyconstant.com/jellynouncer](https://wiki.variablyconstant.com/jellynouncer/)**, built from the pages in [`wiki/content/docs/`](https://github.com/MarkusMcNugen/Jellynouncer/tree/main/wiki/content/docs). Its pages are organized by the Diataxis framework:
 
 - a tutorial, Getting Started, from the compose file to the first post;
 - twelve how-to guides: the Webhook plugin, channels for each kind and library, grouping, ratings, templates, books, audiobooks and music videos, upgrades, the public address, sign-in and HTTPS, a forgotten password, backups, and troubleshooting;
 - six explanations: how a notification is decided, the library sync, replacements and deletions, ratings and their sources, templates and the sandbox, and security;
-- six reference pages: every setting, every environment variable, every template variable, every API endpoint, every kind of Discord post, and every page of the web interface.
+- seven reference pages: every setting, every environment variable, every template variable, every API endpoint, every kind of Discord post, every page of the web interface, and the checks that scan the image.
 
 Every page is written from the source, and the output on its pages comes from a real install.
 
@@ -171,7 +171,7 @@ Every page is written from the source, and the output on its pages comes from a 
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/MarkusMcNugen/Jellynouncer/blob/main/LICENSE).
 
 ## Contributing
 

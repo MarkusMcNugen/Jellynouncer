@@ -14,4 +14,5 @@ Look something up: every setting, environment variable, template variable and AP
   {{< card link="web-api-reference/" title="Web API Reference" subtitle="Every endpoint, what it takes and returns, with output from a real install." >}}
   {{< card link="discord-posts/" title="Discord Posts" subtitle="Each kind of post as Discord shows it, in light and dark." >}}
   {{< card link="web-interface/" title="Web Interface" subtitle="Every page of the web interface, in light and dark." >}}
+  {{< card link="security-checks/" title="Security Checks" subtitle="What scans the image and a server of it, when, and where the reason for each accepted finding is kept." >}}
 {{< /cards >}}

@@ -84,6 +84,7 @@ node_modules/
 /test_web_static.py
 /test_web_ui.py
 /web/dist/
+/web/bundle-stats.html
 /web/test-results/
 /web/overview-page.png
 /web/test-pages.js

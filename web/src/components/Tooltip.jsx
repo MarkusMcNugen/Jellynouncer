@@ -35,7 +35,7 @@ const Tooltip = ({ text, position = 'top' }) => {
   };
 
   return (
-    <div className="relative inline-block">
+    <div className="relative inline-block ml-1.5 align-middle">
       <div
         onMouseEnter={() => setShowTooltip(true)}
         onMouseLeave={() => setShowTooltip(false)}

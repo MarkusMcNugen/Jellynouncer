@@ -3,9 +3,9 @@ background tasks remove a record that a stopped sync left; and the overview desc
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 from jellynouncer import web_api
+from jellynouncer.database_models import DatabaseItem
 
 
 def test_the_overview_describes_a_sync_from_its_progress_record():
@@ -27,7 +27,7 @@ def test_without_a_progress_record_the_overview_describes_no_sync():
 async def test_a_sync_records_and_logs_its_progress_per_batch_and_removes_the_record_at_the_end(service, monkeypatch):
     recorded, logged = [], []
 
-    async def stream():
+    async def stream(changed_since=None):
         for batch in range(3):
             yield [{"Id": f"{batch}a", "Name": "A"}, {"Id": f"{batch}b", "Name": "B"}], 6
 
@@ -35,7 +35,7 @@ async def test_a_sync_records_and_logs_its_progress_per_batch_and_removes_the_re
         return True
 
     async def convert(item_data):
-        return SimpleNamespace(content_hash="hash", name=item_data["Name"])
+        return DatabaseItem(item_id=item_data["Id"], name=item_data["Name"], item_type="Movie")
 
     async def save(items):
         progress = (await service.db.get_stats())["sync_progress"]

@@ -3,11 +3,9 @@
 Jellynouncer Database Models
 
 This module contains the DatabaseItem class used for storing media items in the database.
-DatabaseItem contains only the essential fields needed for change detection and identification,
-reducing database size and improving sync performance.
-
-When notifications are needed, DatabaseItem is converted to a full MediaItem and enriched
-with additional metadata from the Jellyfin API.
+DatabaseItem holds, as columns, the fields identification and change detection compare, and
+the whole item as Jellyfin returned it, compressed, so an item Jellyfin no longer has can
+still be described in full.
 
 Classes:
     DatabaseItem: Slim media representation for database storage
@@ -19,30 +17,37 @@ License: MIT
 
 import hashlib
 import json
+import zlib
 from dataclasses import dataclass, field, fields, asdict
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
 
+def pack_item(item_data: Dict[str, Any]) -> bytes:
+    """The whole item as Jellyfin returned it, as compressed JSON for its media_items row. Equal items pack to equal
+    bytes, so a stored copy that has not changed is not written again."""
+    return zlib.compress(json.dumps(item_data, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def unpack_item(packed: bytes) -> Dict[str, Any]:
+    """The whole item pack_item packed."""
+    return json.loads(zlib.decompress(packed))
+
+
 @dataclass
 class DatabaseItem:
     """
-    Slim media item representation for database storage.
-    
-    This class contains only the essential fields needed for:
+    Media item representation for database storage.
+
+    Its columns are the fields used for:
     1. Unique identification (item_id, name, item_type)
     2. Change detection (technical specifications)
     3. Content routing (item_type, series info)
-    
-    All other metadata (provider IDs, images, descriptions, etc.) is fetched
-    fresh from webhooks or API calls when notifications are generated.
-    
-    **Why DatabaseItem?**
-    - Reduces database size by ~70% compared to full MediaItem
-    - Speeds up sync operations (less data to serialize/deserialize)
-    - Focuses on what matters: detecting quality upgrades
-    - Clear separation between persisted and ephemeral data
-    
+
+    jellyfin_item holds the whole item as Jellyfin returned it, every field, compressed,
+    and jellyfin_etag the Etag it had, so a full sync reads an item whole again only when
+    Jellyfin has saved it since.
+
     Attributes:
         item_id: Unique Jellyfin identifier (primary key)
         name: Display name of the item
@@ -81,7 +86,11 @@ class DatabaseItem:
         file_path: File system path (for rename detection)
         file_size: File size in bytes
         library_name: Jellyfin library name
-        
+
+        # Whole Item
+        jellyfin_item: The whole item as Jellyfin returned it, packed by pack_item
+        jellyfin_etag: The whole item's Etag
+
         # Internal Tracking
         content_hash: Hash for change detection
         timestamp_created: When this record was created
@@ -125,7 +134,12 @@ class DatabaseItem:
     file_path: Optional[str] = None
     file_size: Optional[int] = None
     library_name: Optional[str] = None
-    
+
+    # The whole item as Jellyfin returned it, packed by pack_item, and its Etag, which changes whenever Jellyfin saves
+    # the item; None while no whole copy is stored. A deleted item's post is made from the whole copy.
+    jellyfin_item: Optional[bytes] = None
+    jellyfin_etag: Optional[str] = None
+
     # ==================== INTERNAL TRACKING ====================
     content_hash: str = field(default="", init=False)
     timestamp_created: str = field(default="", init=False)
@@ -138,7 +152,12 @@ class DatabaseItem:
         # Generate content hash immediately
         if not self.content_hash:
             self.content_hash = self._generate_content_hash()
-    
+
+    def hold_whole_item(self, item_data: Dict[str, Any]) -> None:
+        """Keeps item_data, the whole item as Jellyfin returned it, with this item, to be stored with it."""
+        self.jellyfin_item = pack_item(item_data)
+        self.jellyfin_etag = item_data.get("Etag")
+
     def _generate_content_hash(self) -> str:
         """
         Generate content hash for change detection.
@@ -209,7 +228,7 @@ class DatabaseItem:
             # db_item now contains only change detection fields
             ```
         """
-        return cls(
+        item = cls(
             # Core identification
             item_id=media_item.item_id,
             name=media_item.name,
@@ -249,7 +268,11 @@ class DatabaseItem:
             file_size=getattr(media_item, 'file_size', None),
             library_name=getattr(media_item, 'library_name', None),
         )
-    
+        whole = getattr(media_item, 'jellyfin', None)
+        if whole:
+            item.hold_whole_item(whole)
+        return item
+
     def to_media_item(self, **additional_fields):
         """
         Convert DatabaseItem to a MediaItem with optional additional fields.

@@ -20,6 +20,8 @@ const useAuthStore = create(
       refreshToken: null,
       isAuthenticated: false,
       authRequired: false,
+      // Whether this account may change things; a view-only account may only look. The API decides every request
+      canChange: true,
       refreshTimer: null,
 
       // Stores a token pair from sign-in, setup, renewal or a password change, and schedules its renewal
@@ -35,7 +37,7 @@ const useAuthStore = create(
           const response = await api.get('/api/auth/status', { quiet: true })
           const authEnabled = response.data.auth_enabled
 
-          set({ authRequired: authEnabled })
+          set({ authRequired: authEnabled, canChange: response.data.can_change !== false })
 
           // If auth is not required, mark as authenticated
           if (!authEnabled) {
@@ -64,14 +66,21 @@ const useAuthStore = create(
         }
       },
 
+      // Signs in and stores the token pair; a refused or failed request is thrown, so the sign-in page can show
+      // the server's reason
       login: async (username, password) => {
+        const response = await api.post('/api/auth/login', { username, password })
+        get().setTokens(response.data, { username })
+        await get().loadRole()
+      },
+
+      // Whether the signed-in account may change things, as the server says for its token
+      loadRole: async () => {
         try {
-          const response = await api.post('/api/auth/login', { username, password })
-          get().setTokens(response.data, { username })
-          return true
+          const response = await api.get('/api/auth/status', { quiet: true })
+          set({ canChange: response.data.can_change !== false })
         } catch (error) {
-          logger.warn('Sign-in failed', { status: error.response?.status })
-          return false
+          logger.warn('Account role check failed', { status: error.response?.status })
         }
       },
 

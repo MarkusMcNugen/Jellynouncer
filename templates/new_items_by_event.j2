@@ -1,85 +1,55 @@
 {#
-  New Items By Event Template for Jellynouncer
-  =============================================
-
-  Groups multiple new items into a single notification.
-  Shows basic info for each item with metadata enhancement.
-
-  Optimized for: Multiple items added at once
-  Discord limits: Respects field count and character limits
+  Several new items in one message, each with its main details and its ratings. Every item given is shown; when they do
+  not all fit Discord's limits, the notifier sends them over several posts, post_number of post_count.
 #}
-{%- set has_omdb = new_items | selectattr('item.omdb') | list | length > 0 -%}
-{%- set has_tvdb = new_items | selectattr('item.tvdb') | list | length > 0 -%}
-{%- set has_tmdb = new_items | selectattr('item.tmdb') | list | length > 0 -%}
 {
   "embeds": [
     {
-      "title": {{ ("🆕 " ~ (total_items | string) ~ " New Items Added") | tojson }},
+      "title": {{ ("🆕 " ~ (total_items | string) ~ (" new item" if total_items == 1 else " new items") ~
+                   ((" (" ~ post_number ~ " of " ~ post_count ~ ")") if (post_count or 1) > 1 else "")) | tojson }},
 
-      "description": "The following items have been added to Jellyfin:",
+      "description": "New in Jellyfin:",
 
       "color": 65280,
 
       "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {#
-          Process each item with metadata
-          --------------------------------
-          Limit to 20 items to stay within field limits
-        #}
-        {% for item_data in new_items[:20] %}
+        {% for item_data in new_items %}
           {%- set i = item_data.item -%}
-          {%- set parts = [] -%}
+          {%- set lines = [] -%}
+          {#- An episode is headed by its series and number, with its title below; anything else by its kind and name -#}
           {%- if i.item_type == 'Episode' -%}
-            {%- set parts = parts + [(i.series_name or '') ~ " S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0))] -%}
+            {%- set heading = (i.series_name or 'Unknown series') ~ " S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0)) -%}
+            {%- set lines = lines + [i.name] -%}
+          {%- else -%}
+            {%- set heading = (i.item_type | kind_name) ~ ": " ~ i.name -%}
+            {%- if i.item_type in ['Book', 'AudioBook'] and i.authors -%}
+              {%- set lines = lines + ["by " ~ (i.authors | join(', '))] -%}
+            {%- endif -%}
           {%- endif -%}
+          {#- A no-break space keeps each mark with its value, so a narrow column wraps only between specs -#}
           {%- set specs = [] -%}
-          {%- if i.video_height -%}
-            {%- set specs = specs + ["📐 " ~ i.video_height ~ "p" ~ ((" " ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}
+          {%- if i.resolution -%}
+            {%- set specs = specs + ["📐" ~ nbsp ~ i.resolution ~ ((nbsp ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}
           {%- endif -%}
-          {%- if i.video_codec -%}{%- set specs = specs + ["🎞️ " ~ (i.video_codec | upper)] -%}{%- endif -%}
-          {%- if i.audio_codec -%}{%- set specs = specs + ["🔊 " ~ (i.audio_codec | upper)] -%}{%- endif -%}
-          {%- if specs -%}{%- set parts = parts + [specs | join(' • ')] -%}{%- endif -%}
-          {#
-            Add primary rating if available
-            --------------------------------
-            Priority: IMDb → TMDb → TVDb
-          #}
-          {%- if i.omdb and i.omdb.imdb_rating and i.omdb.imdb_rating != 'N/A' -%}
-            {%- set parts = parts + ["⭐ IMDb: " ~ i.omdb.imdb_rating] -%}
-          {%- elif i.tmdb and i.tmdb.rating_display -%}
-            {%- set parts = parts + ["⭐ TMDb: " ~ i.tmdb.rating_display ~ "/10"] -%}
-          {%- elif i.tvdb and i.tvdb.rating -%}
-            {%- set parts = parts + ["⭐ TVDb: " ~ i.tvdb.rating] -%}
-          {%- endif %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
+          {%- if i.video_codec -%}{%- set specs = specs + ["🎞️" ~ nbsp ~ (i.video_codec | upper)] -%}{%- endif -%}
+          {%- if i.audio_codec -%}{%- set specs = specs + ["🔊" ~ nbsp ~ (i.audio_codec | upper)] -%}{%- endif -%}
+          {%- if specs -%}{%- set lines = lines + [specs | join(' • ')] -%}{%- endif -%}
+          {#- Every rating, each linked to the item's page there -#}
+          {%- if i.rating_links -%}{%- set lines = lines + ["⭐" ~ nbsp ~ (i.rating_links | rating_line)] -%}{%- endif %}
+          {% if not loop.first %},{% endif %}
         {
-          "name": {{ (i.item_type ~ ": " ~ (i.name | truncate(200, True, '...'))) | tojson }},
-          "value": {{ ((parts | join("\n")) or "Added to the library") | tojson }},
+          "name": {{ heading | truncate(256, True, '...') | tojson }},
+          "value": {{ ((lines | join("\n")) or "Added to the library") | tojson }},
           "inline": true
         }
         {% endfor %}
-
-        {% if new_items|length > 20 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional Items",
-          "value": {{ ("And " ~ ((new_items|length - 20) | string) ~ " more items...") | tojson }},
-          "inline": false
-        }
-        {% endif %}
       ],
 
       "footer": {
-        "text": {{ ("Jellyfin" ~
-          ((" • " ~ new_items[0].item.server_name) if new_items[0].item.server_name else "") ~
-          (" • IMDb via OMDb" if has_omdb else "") ~
-          (" • TheTVDB" if has_tvdb else "") ~
-          (" • TMDb" if has_tmdb else "")
+        "text": {{ ((new_items[0].item.server_name or "Jellyfin") ~
+          credits()
         ) | tojson }},
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "icon_url": {{ server_icon_url | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

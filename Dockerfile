@@ -4,7 +4,7 @@
 # ============================================
 # Stage 1: Frontend Builder
 # ============================================
-FROM node:20-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 WORKDIR /build
 
@@ -18,21 +18,36 @@ COPY web/ ./
 RUN npm install && npm run build
 
 # ============================================
-# Stage 2: Python Base 
+# Stage 2: Python packages
 # ============================================
-FROM python:3.13-slim AS python-base
+# The packages are installed here, with the compilers a package without a wheel for this Python needs, into a
+# prefix the production image copies; the production image carries no compiler
+FROM python:3.15-slim AS python-packages
 
-# Install system dependencies and security updates
-RUN apt-get update && apt-get install -y \
-    curl \
-    sqlite3 \
-    jq \
-    gosu \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     g++ \
     make \
     libffi-dev \
     libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+
+# ============================================
+# Stage 3: Production Image
+# ============================================
+FROM python:3.15-slim AS production
+
+# The base image's packages with the security updates published since it was built, and the tools the entrypoint
+# and the health check run
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
+    curl \
+    sqlite3 \
+    jq \
+    gosu \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
     && rm -rf /tmp/*
@@ -41,18 +56,13 @@ RUN apt-get update && apt-get install -y \
 RUN groupadd -r jellynouncer -g 1000 && \
     useradd -r -g jellynouncer -u 1000 -m -s /bin/bash jellynouncer
 
-# Set working directory
 WORKDIR /app
 
-# Copy and install Python requirements (cached layer)
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt && \
-    pip cache purge
+COPY --from=python-packages /install /usr/local
 
-# ============================================
-# Stage 3: Production Image
-# ============================================
-FROM python-base AS production
+# Nothing runs pip once the packages are in place, so it goes, with the copy of it ensurepip keeps, and with them
+# the packages pip carries inside itself
+RUN python -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.15/ensurepip
 
 # Copy application code with proper ownership
 COPY --chown=jellynouncer:jellynouncer main.py ./

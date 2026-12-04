@@ -748,7 +748,7 @@ class TVDB:
             return metadata
 
         except TVDBNotFoundError:
-            self.logger.warning(f"Series not found in TVDB: {tvdb_id}")
+            self.logger.debug(f"Series not found in TVDB: {tvdb_id}")
             return None
         except Exception as e:
             self.logger.error(f"Failed to fetch series metadata for {tvdb_id}: {e}")
@@ -803,7 +803,7 @@ class TVDB:
             return metadata
 
         except TVDBNotFoundError:
-            self.logger.warning(f"Season not found in TVDB: {season_id}")
+            self.logger.debug(f"Season not found in TVDB: {season_id}")
             return None
         except Exception as e:
             self.logger.error(f"Failed to fetch season metadata for {season_id}: {e}")
@@ -863,7 +863,7 @@ class TVDB:
             return metadata
 
         except TVDBNotFoundError:
-            self.logger.warning(f"Episode not found in TVDB: {episode_id}")
+            self.logger.debug(f"Episode not found in TVDB: {episode_id}")
             return None
         except Exception as e:
             self.logger.error(f"Failed to fetch episode metadata for {episode_id}: {e}")
@@ -893,7 +893,7 @@ class TVDB:
                     if season_id:
                         return await self.get_season_metadata(season_id)
 
-            self.logger.warning(f"Season {season_number} not found for series {series_tvdb_id}")
+            self.logger.debug(f"Season {season_number} not found for series {series_tvdb_id}")
             return None
 
         except Exception as e:

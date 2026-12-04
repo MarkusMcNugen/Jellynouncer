@@ -23,13 +23,13 @@ import logging
 from typing import List, Dict, Any, Union, Optional
 
 from .config_models import NotificationsConfig
-from .media_models import MediaItem
+from .media_models import MediaItem, resolution_class, resolution_name
 from .database_models import DatabaseItem
 from .utils import get_logger
 
 # The fields whose change for the worse keeps a replacement from being announced as an upgrade: resolution, audio
 # channels, and the video range (HDR against SDR)
-HEADLINE_FIELDS = ("video_height", "audio_channels", "video_range")
+HEADLINE_FIELDS = ("resolution", "audio_channels", "video_range")
 
 
 class ChangeDetector:
@@ -221,9 +221,9 @@ class ChangeDetector:
         **Change Object Structure:**
         Each detected change is returned as a dictionary containing:
         - `type`: Change category (resolution, codec, audio_codec, etc.)
-        - `field`: Database field that changed (video_height, video_codec, etc.)
-        - `old_value`: Previous value (720, "h264", etc.)
-        - `new_value`: Current value (1080, "hevc", etc.)
+        - `field`: What changed (resolution, video_codec, etc.)
+        - `old_value`: Previous value ("720p", "h264", etc.; a resolution is named per notifications.resolution_names)
+        - `new_value`: Current value ("1080p", "hevc", etc.)
         - `description`: Human-readable description of the change
         - `direction`: "upgrade", "change" (neither better nor worse, such as a codec) or "downgrade"
 
@@ -255,17 +255,25 @@ class ChangeDetector:
         changes = []
 
         try:
-            # Resolution changes (most common and important upgrade scenario)
-            if (self.watch_changes.get('resolution', True) and
-                    old_item.video_height != new_item.video_height and
-                    old_item.video_height is not None and new_item.video_height is not None):
-                changes.append({
-                    'type': 'resolution',
-                    'field': 'video_height',
-                    'old_value': old_item.video_height,
-                    'new_value': new_item.video_height,
-                    'description': f"Resolution changed from {old_item.video_height}p to {new_item.video_height}p"
-                })
+            # Resolution changes: a change of Jellyfin's resolution class, so a new copy that only crops the picture
+            # differently (1920x800 against 1920x1080, both 1080p) is not one; heights decide when a width is missing
+            if self.watch_changes.get('resolution', True):
+                old_class = resolution_class(old_item.video_width, old_item.video_height)
+                new_class = resolution_class(new_item.video_width, new_item.video_height)
+                if old_class is None or new_class is None:
+                    old_class, new_class = old_item.video_height, new_item.video_height
+                if old_class is not None and new_class is not None and old_class != new_class:
+                    old_name, new_name = (
+                        resolution_name(item.video_width, item.video_height, getattr(item, 'video_interlaced', False),
+                                        self.config.resolution_names) for item in (old_item, new_item))
+                    changes.append({
+                        'type': 'resolution',
+                        'field': 'resolution',
+                        'old_value': old_name,
+                        'new_value': new_name,
+                        'description': f"Resolution changed from {old_name} to {new_name}",
+                        'direction': "upgrade" if new_class > old_class else "downgrade",
+                    })
 
             # Video codec changes (compression and efficiency improvements)
             if (self.watch_changes.get('video_codec', True) and
@@ -378,7 +386,8 @@ class ChangeDetector:
             # Provider IDs are fetched fresh from webhooks/API when needed for notifications
 
             for change in changes:
-                change['direction'] = self._direction(change)
+                if 'direction' not in change:
+                    change['direction'] = self._direction(change)
 
             # A replacement with a lower resolution, fewer audio channels or SDR in place of HDR is not an upgrade,
             # so it is not announced as one; an announced change list leaves out any other change for the worse
@@ -409,11 +418,11 @@ class ChangeDetector:
 
     @staticmethod
     def _direction(change: Dict[str, Any]) -> str:
-        """Whether a change raises quality ("upgrade"), lowers it ("downgrade") or neither ("change"). Resolution,
-        audio channels, subtitle tracks and HDR against SDR are ordered; codecs, file size and one HDR format
-        against another are not."""
+        """Whether a change raises quality ("upgrade"), lowers it ("downgrade") or neither ("change"). Audio
+        channels, subtitle tracks and HDR against SDR are ordered; codecs, file size and one HDR format against
+        another are not. A resolution change carries its direction from its resolution classes."""
         old, new = change['old_value'], change['new_value']
-        if change['field'] in ('video_height', 'audio_channels', 'subtitle_count'):
+        if change['field'] in ('audio_channels', 'subtitle_count'):
             return "upgrade" if new > old else "downgrade"
         if change['field'] == 'video_range' and "SDR" in (old, new):
             return "upgrade" if old == "SDR" else "downgrade"
@@ -603,7 +612,7 @@ class ChangeDetector:
 
                 if category == 'resolution':
                     for change in category_changes:
-                        summary_parts.append(f"Resolution upgrade ({change['old_value']}p → {change['new_value']}p)")
+                        summary_parts.append(f"Resolution upgrade ({change['old_value']} → {change['new_value']})")
 
                 elif category == 'hdr_status':
                     for change in category_changes:

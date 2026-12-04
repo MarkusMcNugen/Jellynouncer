@@ -1,4 +1,5 @@
-"""The logs API reads plain log file names from the log directory and nothing else."""
+"""The logs API reads plain log file names from the log directory and nothing else, its filters keep whole entries,
+matched as the Logs page matches them, and neither form of a log carries a line's console color codes."""
 import pytest
 
 from jellynouncer import web_api
@@ -40,6 +41,48 @@ async def test_raw_log_filters_combine(log_dir):
     result = await web_api.get_raw_logs(query, current_user=None)
 
     assert result["content"] == "[t][ERROR][webhook] disk full\n"
+
+
+async def test_a_filtered_raw_log_keeps_each_entry_whole(log_dir):
+    """An error's traceback continues its entry on lines of their own; a level filter and a search for text inside
+    the traceback both return the entry with it."""
+    (log_dir / "jellynouncer.log").write_text(
+        "[t][INFO][web] started\n"
+        "[t][ERROR][webhook] processing failed\n"
+        "Traceback (most recent call last):\n"
+        "ValueError: bad\n"
+        "[t][INFO][web] next\n", encoding="utf-8")
+    entry = "[t][ERROR][webhook] processing failed\nTraceback (most recent call last):\nValueError: bad\n"
+
+    by_level = await web_api.get_raw_logs(web_api.LogQuery(level="ERROR"), current_user=None)
+    by_search = await web_api.get_raw_logs(web_api.LogQuery(search="valueerror"), current_user=None)
+
+    assert (by_level["content"], by_search["content"]) == (entry, entry)
+
+
+async def test_both_log_forms_match_level_and_component_ignoring_case(log_dir):
+    (log_dir / "jellynouncer.log").write_text(
+        "[t][ERROR][jellynouncer.Webhook] failed\n"
+        "[t][INFO][jellynouncer.webhook] ok\n", encoding="utf-8")
+    query = web_api.LogQuery(level="error", component="WEBHOOK")
+
+    raw = await web_api.get_raw_logs(query, current_user=None)
+    parsed = await web_api.web_service.get_logs(query)
+
+    assert raw["content"] == "[t][ERROR][jellynouncer.Webhook] failed\n"
+    assert [entry["message"] for entry in parsed] == ["failed"]
+
+
+async def test_both_log_forms_leave_out_console_color_codes(log_dir):
+    (log_dir / "jellynouncer.log").write_text(
+        "[t][INFO][jellynouncer.webhook] \x1b[38;2;0;255;0mSync Complete: 4 items\x1b[0m\n", encoding="utf-8")
+    query = web_api.LogQuery(search="complete: 4")
+
+    raw = await web_api.get_raw_logs(query, current_user=None)
+    parsed = await web_api.web_service.get_logs(query)
+
+    assert raw["content"] == "[t][INFO][jellynouncer.webhook] Sync Complete: 4 items\n"
+    assert [entry["message"] for entry in parsed] == ["Sync Complete: 4 items"]
 
 
 async def test_raw_logs_refuse_a_path_outside_the_log_directory(log_dir):

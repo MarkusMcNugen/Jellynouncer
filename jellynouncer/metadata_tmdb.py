@@ -33,6 +33,9 @@ from .config_models import LIBRARY_ENVIRONMENT
 from .media_models import MediaItem
 from .utils import get_logger
 
+# How TMDb's answer for an id it does not have reads ("The resource you requested could not be found.")
+TMDB_NOT_FOUND = "could not be found"
+
 
 @dataclass(slots=True)
 class TMDbMetadata:
@@ -306,6 +309,11 @@ class TMDbAPI:
             return response
 
         except TMDbException as e:
+            # TMDb's answer for an id it does not have (status code 34): the title is not on TMDb, which no retry
+            # changes and which is no error
+            if TMDB_NOT_FOUND in str(e).lower():
+                self.logger.debug(f"TMDb has no entry for this lookup: {e}")
+                return None
             self.logger.warning(f"TMDb API error: {e}")
 
             # Retry once on failure
@@ -509,7 +517,7 @@ class TMDbAPI:
                     f"(Rating: {metadata.vote_average}/10 from {metadata.vote_count} votes)"
                 )
             else:
-                self.logger.warning(f"No TMDb data found for: {item.name}")
+                self.logger.debug(f"No TMDb data found for: {item.name}")
 
             return metadata
 

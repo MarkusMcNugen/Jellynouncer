@@ -11,359 +11,233 @@ import {
   CircleStackIcon,
   DocumentTextIcon,
   ShieldCheckIcon,
-  ExclamationTriangleIcon,
   ArrowUpTrayIcon,
   DocumentArrowDownIcon,
-  LockClosedIcon,
 } from '@heroicons/react/24/outline';
-import api, { apiService } from '../services/api';
+import api, { apiService, errorMessage } from '../services/api';
 import WebhookApiKeys from '../components/WebhookApiKeys';
-import Tooltip from '../components/Tooltip';
+import Accounts from '../components/Accounts';
 import LabelWithTooltip from '../components/LabelWithTooltip';
-import { configDescriptions } from '../utils/configDescriptions';
+import {
+  Card, CheckboxField, ColorField, Notice, NumberField, SecondaryButton, Section, SelectField, TextField,
+} from '../components/ConfigFields';
+import { configDescriptions as help } from '../utils/configDescriptions';
+import { WEBHOOK_NAMES } from '../utils/notificationNames';
 import logger from '../services/logger';
-import AuthEnableModal from '../components/AuthEnableModal';
 import AuthSetup from '../components/AuthSetup';
+import { useAuthStore } from '../stores/authStore';
+import LibraryRoutes from '../components/LibraryRoutes';
+
+const TABS = [
+  { id: 'jellyfin', name: 'Jellyfin', icon: ServerIcon },
+  { id: 'discord', name: 'Discord', icon: ChatBubbleLeftRightIcon },
+  { id: 'notifications', name: 'Announcements', icon: BellIcon },
+  { id: 'metadata_services', name: 'External services', icon: KeyIcon },
+  { id: 'server', name: 'Server', icon: ComputerDesktopIcon, advanced: true },
+  { id: 'web_interface', name: 'Web interface', icon: CpuChipIcon, advanced: true },
+  { id: 'database', name: 'Database', icon: CircleStackIcon, advanced: true },
+  { id: 'templates', name: 'Templates', icon: DocumentTextIcon, advanced: true },
+  { id: 'ssl', name: 'HTTPS', icon: ShieldCheckIcon, advanced: true },
+];
+
+const GROUPING_MODES = [
+  ['none', 'One message per item'],
+  ['event', 'Grouped by event (new or upgraded)'],
+  ['type', 'Grouped by kind (movies, TV, music)'],
+  ['all', 'Grouped by event, arranged by kind'],
+];
+
+const WATCHED_CHANGES = [
+  ['resolution', 'Resolution'],
+  ['video_codec', 'Video codec'],
+  ['audio_codec', 'Audio codec'],
+  ['audio_channels', 'Audio channels'],
+  ['hdr_status', 'HDR'],
+  ['file_size', 'File size'],
+  ['subtitles', 'Subtitles'],
+];
+
+const RESOLUTION_NAMES = [
+  ['jellyfin', 'As Jellyfin names them: 4K, 8K'],
+  ['height', 'By height: 2160p, 4320p'],
+];
+
+const DELETION_FILES = [
+  ['name', 'Its file name'],
+  ['path', 'Its full path on the server'],
+  ['none', 'Nothing'],
+];
+
+const COLORS = [
+  ['new_item', 'New item'],
+  ['resolution_upgrade', 'Resolution upgrade'],
+  ['codec_upgrade', 'Video codec upgrade'],
+  ['audio_upgrade', 'Audio upgrade'],
+  ['hdr_upgrade', 'HDR upgrade'],
+  ['provider_update', 'External ID change'],
+  ['deleted_item', 'Deletion'],
+];
+
+const METADATA_SERVICES = [
+  ['omdb', 'OMDb'],
+  ['tmdb', 'TMDb'],
+  ['tvdb', 'TheTVDB'],
+  ['mdblist', 'MDBList'],
+];
+
+const TEMPLATE_SETTINGS = [
+  ['new_item_template', 'New item'],
+  ['upgraded_item_template', 'Upgraded item'],
+  ['deleted_item_template', 'Deleted item'],
+  ['new_items_by_event_template', 'New items, grouped by event'],
+  ['upgraded_items_by_event_template', 'Upgraded items, grouped by event'],
+  ['new_items_by_type_template', 'New items, grouped by kind'],
+  ['upgraded_items_by_type_template', 'Upgraded items, grouped by kind'],
+  ['new_items_grouped_template', 'New items, all in one message'],
+  ['upgraded_items_grouped_template', 'Upgraded items, all in one message'],
+];
+
+const LOG_LEVELS = [
+  ['DEBUG', 'Debug (everything)'],
+  ['INFO', 'Info (normal)'],
+  ['WARNING', 'Warning'],
+  ['ERROR', 'Error'],
+  ['CRITICAL', 'Critical'],
+];
+
+const RUN_MODES = [
+  ['all', 'Webhook service and web interface'],
+  ['webhook', 'Webhook service only'],
+  ['web', 'Web interface only'],
+];
+
+const fileInputClasses =
+  'block w-full text-sm text-gray-600 dark:text-gray-400 file:mr-4 file:rounded-md file:border-0 file:px-4 ' +
+  'file:py-2 file:text-sm file:font-semibold file:bg-purple-50 file:text-purple-700 hover:file:bg-purple-100 ' +
+  'dark:file:bg-purple-900 dark:file:text-purple-300';
 
 const Config = () => {
-  logger.info('[Config] Component initialization started');
-  
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [activeTab, setActiveTab] = useState('jellyfin');
-  const [showAdvancedWarning, setShowAdvancedWarning] = useState(false);
+  const canChange = useAuthStore((state) => state.canChange);
+  const [config, setConfig] = useState(null);
+  const [overrides, setOverrides] = useState({});
+  const [templateFiles, setTemplateFiles] = useState([]);
   const [sslFile, setSslFile] = useState(null);
   const [sslKeyFile, setSslKeyFile] = useState(null);
-  const [showAuthEnableModal, setShowAuthEnableModal] = useState(false);
   const [showAuthSetup, setShowAuthSetup] = useState(false);
-  
-  logger.debug('[Config] State hooks initialized', {
-    initialStates: {
-      loading: true,
-      saving: false,
-      activeTab: 'jellyfin',
-      showAdvancedWarning: false,
-      showAuthEnableModal: false,
-      showAuthSetup: false
-    }
-  });
-  
-  const [config, setConfig] = useState({
-    jellyfin: {
-      server_url: '',
-      api_key: '',
-      user_id: '',
-      client_name: 'Jellynouncer-Discord-Webhook',
-      client_version: '1.0.0',
-      device_name: 'jellynouncer-webhook-service',
-      device_id: 'jellynouncer-discord-webhook-001',
-    },
-    discord: {
-      webhooks: {
-        default: { url: '', name: 'General', enabled: true, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
-        movies: { url: '', name: 'Movies', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
-        tv: { url: '', name: 'TV Shows', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
-        music: { url: '', name: 'Music', enabled: false, grouping: { mode: 'none', delay_minutes: 5, max_items: 25 } },
-      },
-    },
-    notifications: {
-      watch_changes: {
-        resolution: true,
-        video_codec: true,
-        audio_codec: true,
-        audio_channels: true,
-        hdr_status: true,
-        file_size: false,
-        subtitles: false,
-      },
-      colors: {
-        new_item: 65280,
-        resolution_upgrade: 16766720,
-        codec_upgrade: 16747520,
-        audio_upgrade: 9662683,
-        hdr_upgrade: 16716947,
-      },
-      filter_renames: true,
-      filter_deletes: true,
-    },
-    metadata_services: {
-      enabled: true,
-      omdb: { enabled: false, api_key: '' },
-      tmdb: { enabled: false, api_key: '' },
-      tvdb: { enabled: false, api_key: '', subscriber_pin: null },
-      cache_duration_hours: 168,
-      tvdb_cache_ttl_hours: 24,
-      request_timeout_seconds: 10,
-      retry_attempts: 3,
-      rate_limit_wait_seconds: 60,
-    },
-    server: {
-      port: 1984,
-      log_level: 'INFO',
-      run_mode: 'all',
-      data_dir: '/app/data',
-      log_dir: '/app/logs',
-      force_color_output: false,
-      disable_color_output: false,
-    },
-    web_interface: {
-      port: 1985,
-      auth_enabled: false,
-      require_webhook_auth: false,
-      ssl_enabled: false,
-      ssl_cert_path: null,
-      ssl_key_path: null,
-      ssl_port: 9000,
-    },
-    ssl: {
-      hsts_enabled: false,
-      hsts_max_age: 31536000,
-    },
-    database: {
-      path: '/app/data/jellyfin_items.db',
-      wal_mode: true,
-      vacuum_interval_hours: 24,
-    },
-    templates: {
-      directory: '/app/templates',
-      new_item_template: 'new_item.j2',
-      upgraded_item_template: 'upgraded_item.j2',
-      deleted_item_template: 'deleted_item.j2',
-      new_items_by_event_template: 'new_items_by_event.j2',
-      upgraded_items_by_event_template: 'upgraded_items_by_event.j2',
-      new_items_by_type_template: 'new_items_by_type.j2',
-      upgraded_items_by_type_template: 'upgraded_items_by_type.j2',
-      new_items_grouped_template: 'new_items_grouped.j2',
-      upgraded_items_grouped_template: 'upgraded_items_grouped.j2',
-    },
-  });
 
-  const tabs = [
-    { id: 'jellyfin', name: 'Jellyfin', icon: ServerIcon },
-    { id: 'discord', name: 'Discord', icon: ChatBubbleLeftRightIcon },
-    { id: 'notifications', name: 'Notifications', icon: BellIcon },
-    { id: 'metadata_services', name: 'External APIs', icon: KeyIcon },
-    { id: 'server', name: 'Server', icon: ComputerDesktopIcon, advanced: true },
-    { id: 'web_interface', name: 'Web Interface', icon: CpuChipIcon, advanced: true },
-    { id: 'database', name: 'Database', icon: CircleStackIcon, advanced: true },
-    { id: 'templates', name: 'Templates', icon: DocumentTextIcon, advanced: true },
-    { id: 'ssl', name: 'SSL/Security', icon: ShieldCheckIcon, advanced: true },
-  ];
-
+  // Reads the configuration, the environment's overrides and the template files when the page opens
   useEffect(() => {
-    logger.debug('[Config] useEffect triggered - initial mount');
-    void fetchConfig();
-    
-    return () => {
-      logger.debug('[Config] Component unmounting');
-    };
+    Promise.all([
+      apiService.getConfig(),
+      apiService.getConfigEnvironment(),
+      apiService.getTemplates(),
+    ])
+      .then(
+        ([configResponse, environmentResponse, templatesResponse]) => {
+          setConfig(configResponse.data);
+          setOverrides(environmentResponse.data?.overrides || {});
+          setTemplateFiles((templatesResponse.data || []).map((template) => template.filename));
+          setError(null);
+        },
+        (err) => {
+          logger.error('[Config] Failed to load configuration', { message: err.message, status: err.response?.status });
+          setError('The configuration could not be loaded.');
+        },
+      )
+      .finally(() => setLoading(false));
   }, []);
 
-  const fetchConfig = async () => {
-    const fetchTimer = logger.startTimer('[Config] fetchConfig execution');
-    logger.debug('[Config] Starting config fetch');
-    
-    try {
-      setLoading(true);
-      logger.debug('[Config] Calling API: GET /api/config');
-      const response = await apiService.getConfig();
-      
-      const configData = response.data || response;
-      logger.info('[Config] Configuration loaded', {
-        hasData: !!configData,
-        sections: configData ? Object.keys(configData) : [],
-        logLevel: configData?.server?.log_level,
-        authEnabled: configData?.web_interface?.auth_enabled,
-        sslEnabled: configData?.web_interface?.ssl_enabled,
-        runMode: configData?.server?.run_mode,
-        jellyfinConfigured: !!configData?.jellyfin?.server_url
-      });
-      
-      setConfig(configData);
-      setError(null);
-      
-      logger.debug('[Config] Configuration details (sanitized)', {
-        jellyfin: {
-          hasUrl: !!configData?.jellyfin?.server_url,
-          hasApiKey: !!configData?.jellyfin?.api_key,  // Only log existence, not value
-          hasUserId: !!configData?.jellyfin?.user_id
-        },
-        discord: {
-          hasDefaultWebhook: !!configData?.discord?.webhooks?.default?.url,  // Only log existence
-          webhookCount: Object.keys(configData?.discord?.webhooks || {}).length
-        },
-        metadata: {
-          enabled: configData?.metadata_services?.enabled,
-          omdbConfigured: !!configData?.metadata_services?.omdb?.api_key,  // Only log existence
-          tmdbConfigured: !!configData?.metadata_services?.tmdb?.api_key,  // Only log existence
-          tvdbConfigured: !!configData?.metadata_services?.tvdb?.api_key   // Only log existence
-        },
-        security: {
-          authEnabled: configData?.web_interface?.auth_enabled,
-          sslEnabled: configData?.web_interface?.ssl_enabled
-        }
-      });
-    } catch (err) {
-      logger.error('[Config] Failed to load configuration', {
-        message: err.message,
-        response: err.response?.data,
-        status: err.response?.status,
-        stack: err.stack
-      });
-      setError('Failed to load configuration');
-    } finally {
-      setLoading(false);
-      fetchTimer.end();
-    }
-  };
+  // The environment variable that sets a setting, by the setting's key path joined with dots
+  const variableFor = (path) => overrides[path];
 
   const handleSave = async () => {
-    const saveTimer = logger.startTimer('[Config] Save operation');
-    logger.debug('[Config] Starting save operation', {
-      activeTab,
-      sectionsModified: Object.keys(config)
-    });
-    
     try {
       setSaving(true);
       setError(null);
       setSuccess(null);
-      
-      // Handle auth settings separately if they've changed
-      if (config.web_interface) {
-        const authEnabled = config.web_interface.auth_enabled || false;
-        const requireWebhookAuth = config.web_interface.require_webhook_auth || false;
-        
-        logger.debug('[Config] Updating auth settings', { 
-          authEnabled, 
-          requireWebhookAuth,
-          // Never log passwords or secrets
-        });
-        
-        // Update auth settings through the proper endpoint
-        await api.put('/api/auth/settings', null, {
-          quiet: true,
-          params: {
-            auth_enabled: authEnabled,
-            require_webhook_auth: requireWebhookAuth
-          }
-        });
-      }
-      
-      // Save the full config using the new endpoint
-      logger.debug('[Config] Saving full configuration');
-      await api.put('/api/config/full', config, { quiet: true });
-      
-      setSuccess('Configuration saved successfully');
-      logger.info('[Config] Configuration saved successfully');
-      
-      // Clear success message after 3 seconds
-      setTimeout(() => {
-        setSuccess(null);
-        logger.debug('[Config] Success message cleared');
-      }, 3000);
-    } catch (err) {
-      logger.error('[Config] Failed to save configuration', {
-        message: err.message,
-        response: err.response?.data,
-        status: err.response?.status,
-        validationErrors: err.response?.data?.detail
-        // Never log the actual config data that failed to save
+      await api.put('/api/auth/settings', null, {
+        quiet: true,
+        params: {
+          auth_enabled: config.web_interface.auth_enabled || false,
+          require_webhook_auth: config.web_interface.require_webhook_auth || false,
+        },
       });
-      
-      // Extract detailed error message from server response
-      let errorMessage = 'Failed to save configuration';
-      if (err.response?.status === 422) {
-        // Validation error - show details
-        const detail = err.response?.data?.detail;
-        if (typeof detail === 'string') {
-          errorMessage = `Configuration validation failed: ${detail}`;
-        } else if (Array.isArray(detail)) {
-          // Pydantic validation errors come as array
-          const errors = detail.map(e => `${e.loc?.join('.')}: ${e.msg}`).join(', ');
-          errorMessage = `Configuration validation failed: ${errors}`;
-        } else if (detail && typeof detail === 'object') {
-          errorMessage = `Configuration validation failed: ${JSON.stringify(detail)}`;
-        }
-      }
-      
-      setError(errorMessage);
+      await api.put('/api/config/full', config, { quiet: true });
+      setSuccess('Settings saved.');
+      setTimeout(() => setSuccess(null), 3000);
+    } catch (err) {
+      logger.error('[Config] Failed to save configuration', { message: err.message, status: err.response?.status });
+      setError(`The settings were not saved: ${err.response ? errorMessage(err.response.data) : err.message}`);
     } finally {
       setSaving(false);
-      saveTimer.end();
     }
   };
 
-  const handleInputChange = (section, key, value, subkey = null) => {
-    // List of sensitive fields that should never be logged
-    const sensitiveFields = ['api_key', 'password', 'jwt_secret', 'url', 'webhook', 'pin', 'subscriber_pin'];
-    const isSensitive = sensitiveFields.some(field => key.toLowerCase().includes(field));
-    
-    logger.debug('[Config] Field changed', {
-      section,
-      key,
-      subkey,
-      hasValue: !!value,
-      valueLength: typeof value === 'string' ? value.length : undefined,
-      // Only log value if it's not sensitive
-      value: !isSensitive ? value : '[REDACTED]'
-    });
-    
-    setConfig(prev => {
-      const newConfig = { ...prev };
-      if (subkey) {
-        newConfig[section][key][subkey] = value;
-      } else {
-        newConfig[section][key] = value;
+  // Sets one setting, given its key path, without changing the others
+  const set = (path, value) => {
+    setConfig((previous) => {
+      const next = structuredClone(previous);
+      let section = next;
+      for (const key of path.slice(0, -1)) {
+        section[key] = section[key] ?? {};
+        section = section[key];
       }
-      return newConfig;
+      section[path[path.length - 1]] = value;
+      return next;
     });
   };
 
-  const handleWebhookChange = (webhookType, field, value, subfield = null) => {
-    setConfig(prev => {
-      const newConfig = { ...prev };
-      if (subfield) {
-        newConfig.discord.webhooks[webhookType][field][subfield] = value;
-      } else {
-        newConfig.discord.webhooks[webhookType][field] = value;
-      }
-      return newConfig;
-    });
+  const runTest = async (label, request) => {
+    setError(null);
+    setSuccess(null);
+    try {
+      const { data } = await request();
+      setSuccess(`${label}: ${data?.message || 'the test passed.'}`);
+    } catch (err) {
+      setError(`${label}: ${err.response ? errorMessage(err.response.data) : err.message}`);
+    }
   };
+
+  const testJellyfin = () => runTest('Jellyfin', async () => {
+    const response = await api.post('/api/test/jellyfin', config.jellyfin, { quiet: true });
+    const { server_name: serverName, version } = response.data || {};
+    return { data: { message: `connected to ${serverName} (Jellyfin ${version}).` } };
+  });
+
+  const testWebhook = (key) => runTest(`${WEBHOOK_NAMES[key] || key} webhook`, () =>
+    api.post(`/api/test/discord/${key}`, config.discord.webhooks[key], { quiet: true }));
+
+  const testMetadata = (service, name) => runTest(name, () =>
+    api.post(`/api/test/metadata/${service}`, config.metadata_services[service], { quiet: true }));
 
   const handleSSLFileUpload = async (type) => {
     const file = type === 'cert' ? sslFile : sslKeyFile;
     if (!file) return;
-
     const formData = new FormData();
-    if (file instanceof File) {
-      formData.append('file', file);
-    }
+    formData.append('file', file);
     formData.append('type', type);
-
     try {
       const response = await api.post('/api/ssl/upload', formData, {
         quiet: true,
         headers: { 'Content-Type': 'multipart/form-data' },
       });
-      
-      // Update config with the uploaded file path; a certificate also selects the stored key it was issued for
+      // A certificate also selects the stored key it was issued for
       if (type === 'cert') {
-        handleInputChange('web_interface', 'ssl_cert_path', response.data.path);
+        set(['web_interface', 'ssl_cert_path'], response.data.path);
         if (response.data.key_path) {
-          handleInputChange('web_interface', 'ssl_key_path', response.data.key_path);
+          set(['web_interface', 'ssl_key_path'], response.data.key_path);
         }
       } else {
-        handleInputChange('web_interface', 'ssl_key_path', response.data.path);
+        set(['web_interface', 'ssl_key_path'], response.data.path);
       }
-      
-      setSuccess(`SSL ${type} uploaded successfully`);
+      setSuccess(type === 'cert' ? 'Certificate uploaded.' : 'Private key uploaded.');
     } catch (err) {
-      console.error('SSL upload error:', err);
-      setError(`Failed to upload SSL ${type}`);
+      setError(`The upload failed: ${err.response ? errorMessage(err.response.data) : err.message}`);
     }
   };
 
@@ -377,1013 +251,427 @@ const Config = () => {
         organization: 'Organization',
         organizationalUnit: 'IT',
       }, { quiet: true });
-      
-      // Download the Certificate Signing Request
-      const responseData = response.data || {};
-      const csrContent = responseData['csr'] || '';
-      const blob = new Blob([csrContent], { type: 'text/plain' });
+      const blob = new Blob([response.data?.csr || ''], { type: 'text/plain' });
       const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'certificate.csr';
-      a.click();
-      
-      setSuccess('CSR generated and downloaded');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'certificate.csr';
+      link.click();
+      setSuccess('Certificate request downloaded.');
     } catch (err) {
-      console.error('CSR generation error:', err);
-      setError('Failed to generate CSR');
+      setError(`The certificate request failed: ${err.response ? errorMessage(err.response.data) : err.message}`);
     }
   };
 
-  const testConnection = async (type) => {
-    try {
-      const endpoint = type === 'jellyfin' ? '/api/test/jellyfin' : `/api/test/discord/${type}`;
-      await api.post(endpoint, config[type] || config.discord.webhooks[type], { quiet: true });
-      setSuccess(`${type} connection test successful`);
-    } catch (err) {
-      console.error('Connection test error:', err);
-      setError(`${type} connection test failed`);
+  const handleSignInChange = async (shouldEnable) => {
+    if (shouldEnable) {
+      try {
+        const authStatus = await api.get('/api/auth/status');
+        if (!authStatus.data.has_admin) {
+          // No account yet: the account is created first, which turns sign-in on
+          setShowAuthSetup(true);
+          return;
+        }
+      } catch (err) {
+        logger.error('[Config] Failed to check the sign-in status', { message: err.message });
+      }
     }
+    set(['web_interface', 'auth_enabled'], shouldEnable);
   };
 
-  if (loading) {
+  if (loading || !config) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-600"></div>
+      <div className="flex h-64 items-center justify-center">
+        {loading ? (
+          <div className="h-12 w-12 animate-spin rounded-full border-b-2 border-purple-600"></div>
+        ) : (
+          <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
+        )}
       </div>
     );
   }
 
+  const tab = TABS.find((candidate) => candidate.id === activeTab);
+  const webhookAddress = `http://${window.location.hostname}:${config.server?.port ?? 1984}/webhook`;
+
   return (
-    <div className="-mx-4 sm:-mx-6 lg:-mx-8">
-      <div className="px-4 sm:px-6 lg:px-8">
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
-              Configuration
-            </h2>
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-purple-600 hover:bg-purple-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-purple-500 disabled:opacity-50"
-            >
-              {saving ? (
-                <>
-                  <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <CheckIcon className="h-4 w-4 mr-2" />
-                  Save Changes
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Notifications */}
-        {error && (
-          <div className="mx-6 mt-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md">
-            <div className="flex">
-              <XMarkIcon className="h-5 w-5 text-red-400" />
-              <div className="ml-3">
-                <p className="text-sm text-red-800 dark:text-red-300">{error}</p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {success && (
-          <div className="mx-6 mt-4 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-md">
-            <div className="flex">
-              <CheckIcon className="h-5 w-5 text-green-400" />
-              <div className="ml-3">
-                <p className="text-sm text-green-800 dark:text-green-300">{success}</p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Advanced Warning */}
-        {showAdvancedWarning && (
-          <div className="mx-6 mt-4 p-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
-            <div className="flex">
-              <ExclamationTriangleIcon className="h-5 w-5 text-yellow-400" />
-              <div className="ml-3">
-                <p className="text-sm text-yellow-800 dark:text-yellow-300">
-                  Advanced settings can affect system stability. Proceed with caution.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Tabs */}
-        <div className="border-b border-gray-200 dark:border-gray-700">
-          <nav className="-mb-px flex space-x-8 px-6 overflow-x-auto" aria-label="Tabs">
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    // Show warning only for advanced tabs
-                    setShowAdvancedWarning(tab.advanced || false);
-                  }}
-                  className={`
-                    whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm inline-flex items-center
-                    ${activeTab === tab.id
-                      ? 'border-purple-500 text-purple-600 dark:text-purple-400'
-                      : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300'
-                    }
-                  `}
-                >
-                  <Icon className="h-5 w-5 mr-2" />
-                  {tab.name}
-                  {tab.advanced && (
-                    <span className="ml-2 text-xs text-yellow-600 dark:text-yellow-400">Advanced</span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Content */}
-        <div className="p-6">
-          {/* Jellyfin Tab */}
-          {activeTab === 'jellyfin' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <LabelWithTooltip 
-                    label="Server URL" 
-                    tooltip={configDescriptions.jellyfin.server_url}
-                    className="block"
-                  />
-                  <input
-                    type="text"
-                    value={config.jellyfin.server_url || ''}
-                    onChange={(e) => handleInputChange('jellyfin', 'server_url', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    placeholder="http://jellyfin.local:8096"
-                  />
-                </div>
-                <div>
-                  <LabelWithTooltip 
-                    label="API Key" 
-                    tooltip={configDescriptions.jellyfin.api_key}
-                    className="block"
-                  />
-                  <input
-                    type="password"
-                    value={config.jellyfin.api_key || ''}
-                    onChange={(e) => handleInputChange('jellyfin', 'api_key', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <LabelWithTooltip 
-                    label="User ID" 
-                    tooltip={configDescriptions.jellyfin.user_id}
-                    className="block"
-                  />
-                  <input
-                    type="text"
-                    value={config.jellyfin.user_id || ''}
-                    onChange={(e) => handleInputChange('jellyfin', 'user_id', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                <div className="flex items-end">
-                  <button
-                    onClick={() => testConnection('jellyfin')}
-                    className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-600"
-                  >
-                    Test Connection
-                  </button>
-                </div>
-              </div>
-            </div>
+    <div className="rounded-lg bg-white shadow-sm dark:bg-gray-800">
+      <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700">
+        <h1 className="text-xl font-semibold text-gray-900 dark:text-white">Configuration</h1>
+        <button
+          onClick={handleSave}
+          disabled={saving || !canChange}
+          className="inline-flex items-center rounded-md border border-transparent bg-purple-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-purple-700 focus:outline-hidden focus:ring-2 focus:ring-purple-500 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800"
+        >
+          {saving ? (
+            <>
+              <div className="mr-2 h-4 w-4 animate-spin rounded-full border-b-2 border-white"></div>
+              Saving
+            </>
+          ) : (
+            <>
+              <CheckIcon className="mr-2 h-4 w-4" />
+              Save settings
+            </>
           )}
+        </button>
+      </div>
 
-          {/* Discord Tab */}
-          {activeTab === 'discord' && (
-            <div className="space-y-6">
-              {Object.entries(config.discord.webhooks).map(([key, webhook]) => (
-                <div key={key} className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                  <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                    {webhook.name} Webhook
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <LabelWithTooltip 
-                        label="Webhook URL" 
-                        tooltip={configDescriptions.discord.webhooks[key]?.url || configDescriptions.discord.webhooks.default.url}
-                        className="block"
-                      />
-                      <input
-                        type="text"
-                        value={webhook.url || ''}
-                        onChange={(e) => handleWebhookChange(key, 'url', e.target.value)}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
+      {error && (
+        <div className="mx-6 mt-4 flex rounded-md border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">
+          <XMarkIcon className="h-5 w-5 shrink-0 text-red-400" />
+          <p className="ml-3 text-sm text-red-800 dark:text-red-300">{error}</p>
+        </div>
+      )}
+      {success && (
+        <div className="mx-6 mt-4 flex rounded-md border border-green-200 bg-green-50 p-4 dark:border-green-800 dark:bg-green-900/20">
+          <CheckIcon className="h-5 w-5 shrink-0 text-green-400" />
+          <p className="ml-3 text-sm text-green-800 dark:text-green-300">{success}</p>
+        </div>
+      )}
+
+      <nav className="flex flex-wrap gap-x-6 border-b border-gray-200 px-6 dark:border-gray-700" aria-label="Tabs">
+        {TABS.map(({ id, name, icon: TabIcon, advanced }) => (
+          <button
+            key={id}
+            onClick={() => setActiveTab(id)}
+            className={`inline-flex items-center whitespace-nowrap border-b-2 py-3 text-sm font-medium ${
+              activeTab === id
+                ? 'border-purple-500 text-purple-600 dark:text-purple-400'
+                : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+            }`}
+          >
+            <TabIcon className="mr-2 h-5 w-5" />
+            {name}
+            {advanced && <span className="ml-2 text-xs text-amber-600 dark:text-amber-400">Advanced</span>}
+          </button>
+        ))}
+      </nav>
+
+      {/* A view-only account sees every setting, but none of its fields or buttons work */}
+      <fieldset disabled={!canChange} className="min-w-0 space-y-6 p-6">
+        {tab?.advanced && (
+          <Notice tone="warning">
+            These settings change how Jellynouncer itself runs. Some take effect only after it restarts.
+          </Notice>
+        )}
+
+        {activeTab === 'jellyfin' && (
+          <Section>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <TextField label="Server address" tooltip={help.jellyfin.server_url} value={config.jellyfin.server_url}
+                onChange={(value) => set(['jellyfin', 'server_url'], value)} placeholder="http://jellyfin:8096"
+                variable={variableFor('jellyfin.server_url')} />
+              <TextField label="Public address" tooltip={help.jellyfin.public_url} value={config.jellyfin.public_url}
+                onChange={(value) => set(['jellyfin', 'public_url'], value)} placeholder="https://jellyfin.example.com"
+                variable={variableFor('jellyfin.public_url')} />
+              <TextField label="API key" tooltip={help.jellyfin.api_key} type="password" value={config.jellyfin.api_key}
+                onChange={(value) => set(['jellyfin', 'api_key'], value)} variable={variableFor('jellyfin.api_key')} />
+              <TextField label="User ID" tooltip={help.jellyfin.user_id} value={config.jellyfin.user_id}
+                onChange={(value) => set(['jellyfin', 'user_id'], value)} variable={variableFor('jellyfin.user_id')} />
+              <div className="flex items-end pb-2">
+                <CheckboxField label="Announce books, audiobooks and music videos as they arrive"
+                  tooltip={help.jellyfin.live_events} checked={config.jellyfin.live_events ?? true}
+                  onChange={(value) => set(['jellyfin', 'live_events'], value)} />
+              </div>
+              <div className="flex items-end">
+                <SecondaryButton onClick={testJellyfin}>Test connection</SecondaryButton>
+              </div>
+            </div>
+          </Section>
+        )}
+
+        {activeTab === 'discord' && (
+          <>
+            <Section title="Webhooks"
+              description="Each kind of item goes to its own webhook when that webhook is turned on and has an address; everything else goes to the general webhook. A library can be sent elsewhere under Libraries below.">
+              {Object.entries(config.discord.webhooks).map(([key, webhook]) => {
+                const webhookHelp = help.discord.webhooks[key] || help.discord.webhooks.default;
+                const grouping = webhook.grouping || {};
+                return (
+                  <Card key={key} title={`${WEBHOOK_NAMES[key] || webhook.name} webhook`}
+                    actions={<SecondaryButton onClick={() => testWebhook(key)}>Send a test message</SecondaryButton>}>
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <TextField label="Webhook address" tooltip={webhookHelp.url} type="password" value={webhook.url}
+                        onChange={(value) => set(['discord', 'webhooks', key, 'url'], value)}
                         placeholder="https://discord.com/api/webhooks/..."
-                      />
-                    </div>
-                    <div className="flex items-end space-x-4">
-                      <label className="inline-flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={webhook.enabled}
-                          onChange={(e) => handleWebhookChange(key, 'enabled', e.target.checked)}
-                          className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                        />
-                        <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Enabled </span>
-                        <Tooltip text={configDescriptions.discord.webhooks[key]?.enabled || configDescriptions.discord.webhooks.default.enabled} />
-                      </label>
-                      <button
-                        onClick={() => testConnection(key)}
-                        className="px-3 py-1 border border-gray-300 rounded-md shadow-sm text-xs font-medium text-gray-700 bg-white hover:bg-gray-50 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-600"
-                      >
-                        Test
-                      </button>
-                    </div>
-                  </div>
-                  <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Grouping Mode
-                      </label>
-                      <select
-                        value={webhook.grouping.mode}
-                        onChange={(e) => handleWebhookChange(key, 'grouping', e.target.value, 'mode')}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      >
-                        <option value="none">None</option>
-                        <option value="type">By Type</option>
-                        <option value="event">By Event</option>
-                        <option value="all">All</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Delay (minutes)
-                      </label>
-                      <input
-                        type="number"
-                        value={webhook.grouping.delay_minutes}
-                        onChange={(e) => handleWebhookChange(key, 'grouping', parseInt(e.target.value), 'delay_minutes')}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                        min="1"
-                        max="60"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Max Items
-                      </label>
-                      <input
-                        type="number"
-                        value={webhook.grouping.max_items}
-                        onChange={(e) => handleWebhookChange(key, 'grouping', parseInt(e.target.value), 'max_items')}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                        min="1"
-                        max="100"
-                      />
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Notifications Tab */}
-          {activeTab === 'notifications' && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                  Watch for Changes
-                </h3>
-                <div className="space-y-3">
-                  {Object.entries(config.notifications.watch_changes).map(([key, value]) => (
-                    <div key={key} className="flex items-center">
-                      <label className="inline-flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={value}
-                          onChange={(e) => handleInputChange('notifications', 'watch_changes', e.target.checked, key)}
-                          className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                        />
-                        <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">
-                          {key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                        </span> 
-                        <Tooltip text={configDescriptions.notifications.watch_changes[key]} />
-                      </label>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                  Notification Colors (Decimal)
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {Object.entries(config.notifications.colors).map(([key, value]) => (
-                    <div key={key}>
-                      <LabelWithTooltip 
-                        label={key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                        tooltip={configDescriptions.notifications.colors[key]}
-                        className="block"
-                      />
-                      <input
-                        type="number"
-                        value={value}
-                        onChange={(e) => handleInputChange('notifications', 'colors', parseInt(e.target.value), key)}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                  Filters
-                </h3>
-                <div className="space-y-2">
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.notifications.filter_renames}
-                      onChange={(e) => handleInputChange('notifications', 'filter_renames', e.target.checked)}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Filter Renames </span>
-                    <Tooltip text={configDescriptions.notifications.filter_renames} />
-                  </label>
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.notifications.filter_deletes}
-                      onChange={(e) => handleInputChange('notifications', 'filter_deletes', e.target.checked)}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Filter Deletes </span>
-                    <Tooltip text={configDescriptions.notifications.filter_deletes} />
-                  </label>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* External APIs Tab */}
-          {activeTab === 'metadata_services' && (
-            <div className="space-y-6">
-              <div>
-                <label className="inline-flex items-center mb-4">
-                  <input
-                    type="checkbox"
-                    checked={config.metadata_services.enabled}
-                    onChange={(e) => handleInputChange('metadata_services', 'enabled', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Enable Metadata Services
-                  </span> 
-                  <Tooltip text={configDescriptions.metadata_services.enabled} />
-                </label>
-              </div>
-
-              {/* OMDB */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">OMDB API</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="inline-flex items-center">
-                      <input
-                        type="checkbox"
-                        checked={config.metadata_services.omdb.enabled}
-                        onChange={(e) => handleInputChange('metadata_services', 'omdb', e.target.checked, 'enabled')}
-                        className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                      />
-                      <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Enabled </span>
-                      <Tooltip text={configDescriptions.metadata_services.omdb.enabled} />
-                    </label>
-                  </div>
-                  <div>
-                    <LabelWithTooltip 
-                      label="API Key" 
-                      tooltip={configDescriptions.metadata_services.omdb.api_key}
-                      className="block"
-                    />
-                    <input
-                      type="password"
-                      value={config.metadata_services.omdb.api_key || ''}
-                      onChange={(e) => handleInputChange('metadata_services', 'omdb', e.target.value, 'api_key')}
-                      className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* TMDB */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">TMDB API</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="inline-flex items-center">
-                      <input
-                        type="checkbox"
-                        checked={config.metadata_services.tmdb.enabled}
-                        onChange={(e) => handleInputChange('metadata_services', 'tmdb', e.target.checked, 'enabled')}
-                        className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                      />
-                      <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Enabled </span>
-                      <Tooltip text={configDescriptions.metadata_services.tmdb.enabled} />
-                    </label>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      API Key
-                    </label>
-                    <input
-                      type="password"
-                      value={config.metadata_services.tmdb.api_key || ''}
-                      onChange={(e) => handleInputChange('metadata_services', 'tmdb', e.target.value, 'api_key')}
-                      className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* TVDB */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">TVDB API</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="inline-flex items-center">
-                      <input
-                        type="checkbox"
-                        checked={config.metadata_services.tvdb.enabled}
-                        onChange={(e) => handleInputChange('metadata_services', 'tvdb', e.target.checked, 'enabled')}
-                        className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                      />
-                      <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Enabled </span>
-                      <Tooltip text={configDescriptions.metadata_services.tvdb.enabled} />
-                    </label>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                      API Key
-                    </label>
-                    <input
-                      type="password"
-                      value={config.metadata_services.tvdb.api_key || ''}
-                      onChange={(e) => handleInputChange('metadata_services', 'tvdb', e.target.value, 'api_key')}
-                      className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <LabelWithTooltip
-                      label="Subscriber PIN"
-                      tooltip={configDescriptions.metadata_services.tvdb.subscriber_pin}
-                      className="block"
-                    />
-                    <input
-                      type="password"
-                      value={config.metadata_services.tvdb.subscriber_pin || ''}
-                      onChange={(e) => handleInputChange('metadata_services', 'tvdb', e.target.value || null, 'subscriber_pin')}
-                      className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Lookups */}
-              <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">Lookups</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <LabelWithTooltip
-                      label="Rate-limit wait (seconds)"
-                      tooltip={configDescriptions.metadata_services.rate_limit_wait_seconds}
-                      className="block"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      max="3600"
-                      value={config.metadata_services.rate_limit_wait_seconds ?? 60}
-                      onChange={(e) => handleInputChange('metadata_services', 'rate_limit_wait_seconds', Number(e.target.value))}
-                      className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Server Tab */}
-          {activeTab === 'server' && (
-            <div className="space-y-6">
-              <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md p-4">
-                <div className="flex">
-                  <ExclamationTriangleIcon className="h-5 w-5 text-yellow-400" />
-                  <div className="ml-3">
-                    <p className="text-sm text-yellow-800 dark:text-yellow-300">
-                      These settings affect core server operation. Changes may require restart.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <LabelWithTooltip
-                    label="Port"
-                    tooltip={configDescriptions.server.port}
-                    className="block"
-                  />
-                  <input
-                    type="number"
-                    value={config.server.port}
-                    onChange={(e) => handleInputChange('server', 'port', parseInt(e.target.value))}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <LabelWithTooltip 
-                    label="Log Level" 
-                    tooltip={configDescriptions.server.log_level}
-                    className="block"
-                  />
-                  <select
-                    value={config.server.log_level}
-                    onChange={(e) => handleInputChange('server', 'log_level', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  >
-                    <option value="DEBUG">DEBUG</option>
-                    <option value="INFO">INFO</option>
-                    <option value="WARNING">WARNING</option>
-                    <option value="ERROR">ERROR</option>
-                    <option value="CRITICAL">CRITICAL</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Run Mode
-                  </label>
-                  <select
-                    value={config.server.run_mode}
-                    onChange={(e) => handleInputChange('server', 'run_mode', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  >
-                    <option value="all">All Services</option>
-                    <option value="webhook">Webhook Only</option>
-                    <option value="web">Web Only</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Data Directory
-                  </label>
-                  <input
-                    type="text"
-                    value={config.server.data_dir}
-                    onChange={(e) => handleInputChange('server', 'data_dir', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Log Directory
-                  </label>
-                  <input
-                    type="text"
-                    value={config.server.log_dir}
-                    onChange={(e) => handleInputChange('server', 'log_dir', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="inline-flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={config.server.force_color_output}
-                    onChange={(e) => handleInputChange('server', 'force_color_output', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Force Color Output </span>
-                  <Tooltip text={configDescriptions.server.force_color_output} />
-                </label>
-                <label className="inline-flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={config.server.disable_color_output}
-                    onChange={(e) => handleInputChange('server', 'disable_color_output', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Disable Color Output </span>
-                  <Tooltip text={configDescriptions.server.disable_color_output} />
-                </label>
-              </div>
-            </div>
-          )}
-
-          {/* Web Interface Tab */}
-          {activeTab === 'web_interface' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.web_interface.auth_enabled}
-                      onChange={async (e) => {
-                        const shouldEnable = e.target.checked;
-                        
-                        if (shouldEnable) {
-                          // Check if admin account exists before enabling auth
-                          try {
-                            const authStatus = await api.get('/api/auth/status');
-                            if (!authStatus.data.has_admin) {
-                              // No admin account, show modal
-                              setShowAuthEnableModal(true);
-                              return; // Don't enable auth yet
-                            }
-                          } catch (err) {
-                            console.error('Failed to check auth status:', err);
-                          }
-                        }
-                        
-                        // Either disabling auth or admin exists, proceed normally
-                        handleInputChange('web_interface', 'auth_enabled', shouldEnable);
-                      }}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Require Web Interface Authentication
-                    </span> 
-                    <Tooltip text={configDescriptions.web_interface.auth_enabled} />
-                  </label>
-                </div>
-                <div>
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.web_interface.require_webhook_auth || false}
-                      onChange={(e) => handleInputChange('web_interface', 'require_webhook_auth', e.target.checked)}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Require Webhook Authentication
-                    </span> 
-                    <Tooltip text={configDescriptions.web_interface.require_webhook_auth} />
-                  </label>
-                  {config.web_interface.require_webhook_auth && (
-                    <div className="mt-2 space-y-2">
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        Webhooks must send a webhook API key from the list below, in the
-                        header <code>Authorization: ApiKey &lt;key&gt;</code>.
-                      </p>
-                      {!config.web_interface.auth_enabled && (
-                        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-md p-2">
-                          <p className="text-xs text-amber-800 dark:text-amber-300">
-                            <strong>⚠️ Warning:</strong> Web authentication is disabled. Make sure you have created API keys below or webhooks will fail to authenticate.
-                          </p>
+                        variable={variableFor(`discord.webhooks.${key}.url`)} />
+                      <div className="flex items-end pb-2">
+                        <CheckboxField label="Turned on" tooltip={webhookHelp.enabled} checked={webhook.enabled}
+                          onChange={(value) => set(['discord', 'webhooks', key, 'enabled'], value)} />
+                      </div>
+                      <TextField label="Forum tag IDs (separated by commas)" tooltip={help.discord.forum_tag_ids}
+                        value={(webhook.forum_tag_ids || []).join(', ')}
+                        onChange={(value) => set(['discord', 'webhooks', key, 'forum_tag_ids'],
+                          value.split(',').map((id) => id.trim()))} />
+                      <SelectField label="Grouping" tooltip={help.discord.webhooks.default.grouping.mode}
+                        value={grouping.mode || 'none'} options={GROUPING_MODES}
+                        onChange={(value) => set(['discord', 'webhooks', key, 'grouping', 'mode'], value)} />
+                      {(grouping.mode || 'none') !== 'none' && (
+                        <div className="grid grid-cols-2 gap-4">
+                          <NumberField label="Wait before sending (minutes)" min={1} max={60}
+                            tooltip={help.discord.webhooks.default.grouping.delay_minutes} value={grouping.delay_minutes}
+                            onChange={(value) => set(['discord', 'webhooks', key, 'grouping', 'delay_minutes'], value)} />
+                          <NumberField label="Most items in one message" min={1} max={100}
+                            tooltip={help.discord.webhooks.default.grouping.max_items} value={grouping.max_items}
+                            onChange={(value) => set(['discord', 'webhooks', key, 'grouping', 'max_items'], value)} />
                         </div>
                       )}
                     </div>
+                  </Card>
+                );
+              })}
+            </Section>
+            <LibraryRoutes routes={config.discord.library_routes || {}} webhooks={config.discord.webhooks}
+              onChange={(routes) => set(['discord', 'library_routes'], routes)} />
+          </>
+        )}
+
+        {activeTab === 'notifications' && (
+          <>
+            <Section title="Upgrades" description="A better copy of an item you already have is announced as an upgrade when one of these changes.">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {WATCHED_CHANGES.map(([key, label]) => (
+                  <CheckboxField key={key} label={label} tooltip={help.notifications.watch_changes[key]}
+                    checked={config.notifications.watch_changes?.[key]}
+                    onChange={(value) => set(['notifications', 'watch_changes', key], value)} />
+                ))}
+              </div>
+            </Section>
+            <Section title="Resolution" description="Posts name a video's resolution from its width and height, as Jellyfin does, so a widescreen 1920x800 film is 1080p.">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <SelectField label="Names above 1080p" tooltip={help.notifications.resolution_names}
+                  value={config.notifications.resolution_names || 'jellyfin'} options={RESOLUTION_NAMES}
+                  onChange={(value) => set(['notifications', 'resolution_names'], value)} />
+              </div>
+            </Section>
+            <Section title="Renames, moves and deletions">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <CheckboxField label="Do not announce renamed or moved files" tooltip={help.notifications.filter_renames}
+                  checked={config.notifications.filter_renames}
+                  onChange={(value) => set(['notifications', 'filter_renames'], value)}
+                  variable={variableFor('notifications.filter_renames')} />
+                <CheckboxField label="Recognize replaced files" tooltip={help.notifications.filter_deletes}
+                  checked={config.notifications.filter_deletes}
+                  onChange={(value) => set(['notifications', 'filter_deletes'], value)}
+                  variable={variableFor('notifications.filter_deletes')} />
+                <NumberField label="Announce a deletion after (minutes)" min={0}
+                  tooltip={help.notifications.deletion_wait_minutes} value={config.notifications.deletion_wait_minutes ?? 60}
+                  onChange={(value) => set(['notifications', 'deletion_wait_minutes'], value)} />
+                <SelectField label="File shown in a deletion post" tooltip={help.notifications.deletion_file}
+                  value={config.notifications.deletion_file || 'name'} options={DELETION_FILES}
+                  onChange={(value) => set(['notifications', 'deletion_file'], value)} />
+              </div>
+            </Section>
+            <Section title="Message colors" description="The color of the stripe beside each kind of message in Discord.">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {COLORS.map(([key, label]) => (
+                  <ColorField key={key} label={label} tooltip={help.notifications.colors[key]}
+                    value={config.notifications.colors?.[key]}
+                    onChange={(value) => set(['notifications', 'colors', key], value)} />
+                ))}
+              </div>
+            </Section>
+          </>
+        )}
+
+        {activeTab === 'metadata_services' && (
+          <Section>
+            <CheckboxField label="Add ratings and details from the services below" tooltip={help.metadata_services.enabled}
+              checked={config.metadata_services.enabled}
+              onChange={(value) => set(['metadata_services', 'enabled'], value)} />
+            {METADATA_SERVICES.map(([service, name]) => (
+              <Card key={service} title={name}
+                actions={<SecondaryButton onClick={() => testMetadata(service, name)}>Test key</SecondaryButton>}>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="flex items-end pb-2">
+                    <CheckboxField label={`Use ${name}`} tooltip={help.metadata_services[service].enabled}
+                      checked={config.metadata_services[service]?.enabled}
+                      onChange={(value) => set(['metadata_services', service, 'enabled'], value)} />
+                  </div>
+                  <TextField label="API key" tooltip={help.metadata_services[service].api_key} type="password"
+                    value={config.metadata_services[service]?.api_key}
+                    onChange={(value) => set(['metadata_services', service, 'api_key'], value || null)}
+                    variable={variableFor(`metadata_services.${service}.api_key`)} />
+                  {service === 'tvdb' && (
+                    <TextField label="Subscriber PIN" tooltip={help.metadata_services.tvdb.subscriber_pin} type="password"
+                      value={config.metadata_services.tvdb?.subscriber_pin}
+                      onChange={(value) => set(['metadata_services', 'tvdb', 'subscriber_pin'], value || null)}
+                      variable={variableFor('metadata_services.tvdb.subscriber_pin')} />
                   )}
                 </div>
-                
-                {/* Webhook API Keys Section - Always show for independent setup */}
-                <div className="col-span-2 mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
-                  {!config.web_interface.require_webhook_auth && (
-                    <div className="mb-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md p-3">
-                      <p className="text-sm text-yellow-800 dark:text-yellow-300">
-                        <strong>Note:</strong> Webhook authentication is currently disabled. You can still create API keys below and enable authentication later.
-                      </p>
-                    </div>
-                  )}
-                  <WebhookApiKeys />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Port
-                  </label>
-                  <input
-                    type="number"
-                    value={config.web_interface.port}
-                    onChange={(e) => handleInputChange('web_interface', 'port', parseInt(e.target.value))}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-              </div>
+              </Card>
+            ))}
+            <CheckboxField label="Link Rotten Tomatoes and Metacritic ratings to each title's own page"
+              tooltip={help.metadata_services.wikidata_links}
+              checked={config.metadata_services.wikidata_links ?? true}
+              onChange={(value) => set(['metadata_services', 'wikidata_links'], value)} />
+            <div className="max-w-md">
+              <NumberField label="Longest wait for a busy service (seconds)" min={0} max={3600}
+                tooltip={help.metadata_services.rate_limit_wait_seconds}
+                value={config.metadata_services.rate_limit_wait_seconds ?? 60}
+                onChange={(value) => set(['metadata_services', 'rate_limit_wait_seconds'], value)} />
             </div>
-          )}
+          </Section>
+        )}
 
-          {/* Database Tab */}
-          {activeTab === 'database' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <LabelWithTooltip 
-                    label="Database Path" 
-                    tooltip={configDescriptions.database.path}
-                    className="block"
-                  />
-                  <input
-                    type="text"
-                    value={config.database.path}
-                    onChange={(e) => handleInputChange('database', 'path', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <LabelWithTooltip 
-                    label="Vacuum Interval (hours)" 
-                    tooltip={configDescriptions.database.vacuum_interval_hours}
-                    className="block"
-                  />
-                  <input
-                    type="number"
-                    value={config.database.vacuum_interval_hours}
-                    onChange={(e) => handleInputChange('database', 'vacuum_interval_hours', parseInt(e.target.value))}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                    min="1"
-                    max="168"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="inline-flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={config.database.wal_mode}
-                    onChange={(e) => handleInputChange('database', 'wal_mode', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">
-                    Enable WAL Mode (Write-Ahead Logging)
-                  </span> 
-                  <Tooltip text={configDescriptions.database.wal_mode} />
-                </label>
-              </div>
+        {activeTab === 'server' && (
+          <Section>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <NumberField label="Webhook port" tooltip={help.server.port} value={config.server.port}
+                onChange={(value) => set(['server', 'port'], value)} variable={variableFor('server.port')} />
+              <SelectField label="Log detail" tooltip={help.server.log_level} value={config.server.log_level}
+                options={LOG_LEVELS} onChange={(value) => set(['server', 'log_level'], value)}
+                variable={variableFor('server.log_level')} />
+              <SelectField label="Run" tooltip={help.server.run_mode} value={config.server.run_mode}
+                options={RUN_MODES} onChange={(value) => set(['server', 'run_mode'], value)} />
+              <TextField label="Data folder" tooltip={help.server.data_dir} value={config.server.data_dir}
+                onChange={(value) => set(['server', 'data_dir'], value)} variable={variableFor('server.data_dir')} />
+              <TextField label="Log folder" tooltip={help.server.log_dir} value={config.server.log_dir}
+                onChange={(value) => set(['server', 'log_dir'], value)} variable={variableFor('server.log_dir')} />
             </div>
-          )}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <CheckboxField label="Always color the console log" tooltip={help.server.force_color_output}
+                checked={config.server.force_color_output}
+                onChange={(value) => set(['server', 'force_color_output'], value)} />
+              <CheckboxField label="Never color the console log" tooltip={help.server.disable_color_output}
+                checked={config.server.disable_color_output}
+                onChange={(value) => set(['server', 'disable_color_output'], value)} />
+            </div>
+          </Section>
+        )}
 
-          {/* Templates Tab */}
-          {activeTab === 'templates' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <LabelWithTooltip 
-                    label="Template Directory"
-                    tooltip={configDescriptions.templates.directory}
-                    className="block"
-                  />
-                  <input
-                    type="text"
-                    value={config.templates.directory}
-                    onChange={(e) => handleInputChange('templates', 'directory', e.target.value)}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                  />
-                </div>
+        {activeTab === 'web_interface' && (
+          <Section>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <NumberField label="Web interface port" tooltip={help.web_interface.port} value={config.web_interface.port}
+                onChange={(value) => set(['web_interface', 'port'], value)} />
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <CheckboxField label="Require sign-in for this web interface" tooltip={help.web_interface.auth_enabled}
+                checked={config.web_interface.auth_enabled} onChange={handleSignInChange} />
+              <CheckboxField label="Require a webhook key from Jellyfin" tooltip={help.web_interface.require_webhook_auth}
+                checked={config.web_interface.require_webhook_auth}
+                onChange={(value) => set(['web_interface', 'require_webhook_auth'], value)} />
+            </div>
+            {config.web_interface.require_webhook_auth && !config.web_interface.auth_enabled && (
+              <Notice tone="warning">
+                Sign-in is off, so anyone who can open this page can see and create webhook keys.
+              </Notice>
+            )}
+            <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+              <WebhookApiKeys webhookAddress={webhookAddress} required={config.web_interface.require_webhook_auth} />
+            </div>
+            <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+              <Accounts />
+            </div>
+          </Section>
+        )}
+
+        {activeTab === 'database' && (
+          <Section>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <TextField label="Database file" tooltip={help.database.path} value={config.database.path}
+                onChange={(value) => set(['database', 'path'], value)} variable={variableFor('database.path')} />
+              <NumberField label="Compact the database every (hours)" min={1} max={168}
+                tooltip={help.database.vacuum_interval_hours} value={config.database.vacuum_interval_hours}
+                onChange={(value) => set(['database', 'vacuum_interval_hours'], value)} />
+              <NumberField label="Keep deleted items (days)" min={1}
+                tooltip={help.database.deleted_item_retention_days} value={config.database.deleted_item_retention_days ?? 7}
+                onChange={(value) => set(['database', 'deleted_item_retention_days'], value)} />
+              <NumberField label="Look for changes every (minutes)" min={5} max={1440}
+                tooltip={help.database.sync_interval_minutes} value={config.database.sync_interval_minutes ?? 10}
+                onChange={(value) => set(['database', 'sync_interval_minutes'], value)} />
+              <NumberField label="Daily full check from (hour, 0 to 23)" min={0} max={23}
+                tooltip={help.database.full_sync_hour} value={config.database.full_sync_hour ?? 3}
+                onChange={(value) => set(['database', 'full_sync_hour'], value)} />
+            </div>
+            <CheckboxField label="Write-ahead logging" tooltip={help.database.wal_mode} checked={config.database.wal_mode}
+              onChange={(value) => set(['database', 'wal_mode'], value)} variable={variableFor('database.wal_mode')} />
+          </Section>
+        )}
+
+        {activeTab === 'templates' && (
+          <>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <TextField label="Template folder" tooltip={help.templates.directory} value={config.templates.directory}
+                onChange={(value) => set(['templates', 'directory'], value)} />
+            </div>
+            <Section title="Template for each message" description="Edit the templates themselves on the Templates page.">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {TEMPLATE_SETTINGS.map(([key, label]) => {
+                  const current = config.templates[key];
+                  const files = [...new Set([...templateFiles, ...(current ? [current] : [])])].sort();
+                  return (
+                    <SelectField key={key} label={label} tooltip={help.templates[key]} value={current}
+                      options={files.map((file) => [file, file])}
+                      onChange={(value) => set(['templates', key], value)} />
+                  );
+                })}
               </div>
-              
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                  Template Files
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {Object.entries(config.templates).filter(([key]) => key !== 'directory').map(([key, value]) => (
-                    <div key={key}>
-                      <LabelWithTooltip 
-                        label={key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}
-                        tooltip={configDescriptions.templates[key]}
-                        className="block"
-                      />
-                      <input
-                        type="text"
-                        value={value}
-                        onChange={(e) => handleInputChange('templates', key, e.target.value)}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      />
+            </Section>
+          </>
+        )}
+
+        {activeTab === 'ssl' && (
+          <Section description="HTTPS encrypts the connection between your browser and this web interface.">
+            <CheckboxField label="Use HTTPS" tooltip={help.ssl.enabled} checked={config.web_interface.ssl_enabled}
+              onChange={(value) => set(['web_interface', 'ssl_enabled'], value)} />
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <CheckboxField label="Tell browsers to always use HTTPS (HSTS)" tooltip={help.ssl.hsts_enabled}
+                checked={config.ssl?.hsts_enabled} onChange={(value) => set(['ssl', 'hsts_enabled'], value)} />
+              <NumberField label="How long browsers keep to HTTPS (seconds)" min={0} tooltip={help.ssl.hsts_max_age}
+                value={config.ssl?.hsts_max_age ?? 31536000} disabled={!config.ssl?.hsts_enabled}
+                onChange={(value) => set(['ssl', 'hsts_max_age'], value)} />
+            </div>
+            {config.web_interface.ssl_enabled && (
+              <>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <NumberField label="HTTPS port" tooltip={help.ssl.port} value={config.web_interface.ssl_port}
+                    onChange={(value) => set(['web_interface', 'ssl_port'], value)} />
+                </div>
+                {[['cert', 'Certificate', help.ssl.cert_path, '.crt,.pem,.cer', setSslFile, sslFile, 'ssl_cert_path'],
+                  ['key', 'Private key', help.ssl.key_path, '.key,.pem', setSslKeyFile, sslKeyFile, 'ssl_key_path']]
+                  .map(([type, label, tooltip, accept, choose, chosen, setting]) => (
+                    <div key={type}>
+                      <LabelWithTooltip label={label} tooltip={tooltip} />
+                      <div className="mt-1 flex items-center gap-4">
+                        <input type="file" accept={accept} onChange={(e) => choose(e.target.files?.[0] || null)}
+                          className={fileInputClasses} />
+                        <SecondaryButton onClick={() => handleSSLFileUpload(type)} disabled={!chosen}>
+                          <ArrowUpTrayIcon className="mr-2 h-4 w-4" />
+                          Upload
+                        </SecondaryButton>
+                      </div>
+                      {config.web_interface[setting] && (
+                        <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+                          In use: {config.web_interface[setting]}
+                        </p>
+                      )}
                     </div>
                   ))}
+                <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+                  <SecondaryButton onClick={generateCSR}>
+                    <DocumentArrowDownIcon className="mr-2 h-4 w-4" />
+                    Download a certificate request (CSR)
+                  </SecondaryButton>
                 </div>
-              </div>
-            </div>
-          )}
+              </>
+            )}
+          </Section>
+        )}
+      </fieldset>
 
-          {/* SSL/Security Tab */}
-          {activeTab === 'ssl' && (
-            <div className="space-y-6">
-              <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md p-4">
-                <div className="flex">
-                  <LockClosedIcon className="h-5 w-5 text-blue-400" />
-                  <div className="ml-3">
-                    <p className="text-sm text-blue-800 dark:text-blue-300">
-                      SSL/TLS configuration for secure connections
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="inline-flex items-center mb-4">
-                  <input
-                    type="checkbox"
-                    checked={config.web_interface.ssl_enabled}
-                    onChange={(e) => handleInputChange('web_interface', 'ssl_enabled', e.target.checked)}
-                    className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                  />
-                  <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Enable SSL/HTTPS
-                  </span>
-                  <Tooltip text={configDescriptions.ssl.enabled} />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="inline-flex items-center">
-                    <input
-                      type="checkbox"
-                      checked={config.ssl?.hsts_enabled || false}
-                      onChange={(e) => handleInputChange('ssl', 'hsts_enabled', e.target.checked)}
-                      className="rounded border-gray-300 text-purple-600 shadow-sm focus:border-purple-500 focus:ring-purple-500"
-                    />
-                    <span className="ml-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Send HSTS over HTTPS
-                    </span>
-                    <Tooltip text={configDescriptions.ssl.hsts_enabled} />
-                  </label>
-                </div>
-                <div>
-                  <LabelWithTooltip
-                    label="HSTS max-age (seconds)"
-                    tooltip={configDescriptions.ssl.hsts_max_age}
-                    className="block"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    value={config.ssl?.hsts_max_age ?? 31536000}
-                    disabled={!config.ssl?.hsts_enabled}
-                    onChange={(e) => handleInputChange('ssl', 'hsts_max_age', Number(e.target.value))}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm disabled:opacity-50"
-                  />
-                </div>
-              </div>
-
-              {config.web_interface.ssl_enabled && (
-                <>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <LabelWithTooltip 
-                        label="SSL Port" 
-                        tooltip={configDescriptions.ssl.port}
-                        className="block"
-                      />
-                      <input
-                        type="number"
-                        value={config.web_interface.ssl_port}
-                        onChange={(e) => handleInputChange('web_interface', 'ssl_port', parseInt(e.target.value))}
-                        className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-purple-500 focus:ring-purple-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white sm:text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div>
-                      <LabelWithTooltip 
-                        label="SSL Certificate" 
-                        tooltip={configDescriptions.ssl.cert_path}
-                        className="block mb-2"
-                      />
-                      <div className="flex items-center space-x-4">
-                        <input
-                          type="file"
-                          accept=".crt,.pem,.cer"
-                          onChange={(e) => setSslFile(e.target.files?.[0] || null)}
-                          className="block w-full text-sm text-gray-500 dark:text-gray-400
-                            file:mr-4 file:py-2 file:px-4
-                            file:rounded-md file:border-0
-                            file:text-sm file:font-semibold
-                            file:bg-purple-50 file:text-purple-700
-                            hover:file:bg-purple-100
-                            dark:file:bg-purple-900 dark:file:text-purple-300"
-                        />
-                        <button
-                          onClick={() => handleSSLFileUpload('cert')}
-                          disabled={!sslFile}
-                          className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-600 disabled:opacity-50"
-                        >
-                          <ArrowUpTrayIcon className="h-4 w-4" />
-                        </button>
-                      </div>
-                      {config.web_interface.ssl_cert_path && (
-                        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                          Current: {config.web_interface.ssl_cert_path}
-                        </p>
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                        SSL Private Key
-                      </label>
-                      <div className="flex items-center space-x-4">
-                        <input
-                          type="file"
-                          accept=".key,.pem"
-                          onChange={(e) => setSslKeyFile(e.target.files?.[0] || null)}
-                          className="block w-full text-sm text-gray-500 dark:text-gray-400
-                            file:mr-4 file:py-2 file:px-4
-                            file:rounded-md file:border-0
-                            file:text-sm file:font-semibold
-                            file:bg-purple-50 file:text-purple-700
-                            hover:file:bg-purple-100
-                            dark:file:bg-purple-900 dark:file:text-purple-300"
-                        />
-                        <button
-                          onClick={() => handleSSLFileUpload('key')}
-                          disabled={!sslKeyFile}
-                          className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-600 disabled:opacity-50"
-                        >
-                          <ArrowUpTrayIcon className="h-4 w-4" />
-                        </button>
-                      </div>
-                      {config.web_interface.ssl_key_path && (
-                        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                          Current: {config.web_interface.ssl_key_path}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
-                    <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-                      Certificate Tools
-                    </h3>
-                    <div className="space-x-4">
-                      <button
-                        onClick={generateCSR}
-                        className="inline-flex items-center px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 dark:bg-gray-700 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-600"
-                      >
-                        <DocumentArrowDownIcon className="h-4 w-4 mr-2" />
-                        Generate CSR
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-      
-      {/* Auth Enable Warning Modal */}
-      <AuthEnableModal
-        isOpen={showAuthEnableModal}
-        onClose={() => setShowAuthEnableModal(false)}
-        onProceedToSetup={() => {
-          setShowAuthEnableModal(false);
-          setShowAuthSetup(true);
-        }}
-      />
-      
-      {/* Auth Setup Modal */}
       {showAuthSetup && (
-        <AuthSetup 
-          onComplete={async () => {
+        <AuthSetup
+          onComplete={() => {
+            // Creating the account turns sign-in on in the server; the page shows it on
             setShowAuthSetup(false);
-            // After setup, auth is already enabled by AuthSetup component
-            // Update our local config state to reflect this
-            setConfig(prevConfig => ({
-              ...prevConfig,
-              web_interface: {
-                ...prevConfig.web_interface,
-                auth_enabled: true
-              }
-            }));
-            
-            // The AuthSetup component will handle the redirect to login
-            // No need to save config here as auth is already enabled on the backend
+            set(['web_interface', 'auth_enabled'], true);
           }}
           onClose={() => setShowAuthSetup(false)}
         />
       )}
-      </div>
     </div>
   );
 };

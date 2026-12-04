@@ -1,66 +1,48 @@
 {#
-  Deleted Item Jinja2 Discord Webhook Template for Jellynouncer
-  ==============================================================
-
-  This template generates Discord embed messages for deleted media items.
-  It provides clean, informative notifications when content is removed from Jellyfin.
-
-  Discord Limits Respected:
-  ------------------------
-  - Max 256 chars for title
-  - Max 4096 chars for description
-  - Max 25 fields (we use ~5-10)
-  - Max 1024 chars per field value
-  - Max 6000 chars total per embed
+  The message posted when an item is removed from Jellyfin. Discord allows a title of 256 characters, a description
+  of 4096, 25 fields of 1024 characters each, and 6000 characters in all.
 #}
 {
   "embeds": [
     {
-      {#
-        Dynamic Title Based on Item Type
-        ---------------------------------
-        Shows appropriate emoji and type label for deleted content
-      #}
+      {# The title: an emoji for the item's kind, and its name; an episode's series and number #}
       "title": {% if item.item_type == 'Episode' -%}
-        {{ ("🗑️📺 " ~ (item.name | default('Unknown Episode') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️📺 " ~ (((item.series_name | default('Unknown series')) ~
+        ((" S" ~ "%02d"|format(item.season_number) ~ "E" ~ "%02d"|format(item.episode_number))
+          if item.season_number is not none and item.episode_number is not none else ""))
+        | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Series' -%}
-        {{ ("🗑️📺 " ~ (item.name | default('Unknown Series') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️📺 " ~ (item.name | default('Unknown series') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Movie' -%}
-        {{ ("🗑️🎬 " ~ (item.name | default('Unknown Movie') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️🎬 " ~ (item.name | default('Unknown movie') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Season' -%}
-        {{ ("🗑️📺 " ~ (item.series_name | default('Unknown Series')) ~ " - Season " ~ (item.season_number | default('?'))) | tojson }}
+        {{ ("🗑️📺 " ~ (item.series_name | default('Unknown series')) ~ " - Season " ~ (item.season_number | default('?'))) | tojson }}
       {%- elif item.item_type == 'Audio' -%}
-        {{ ("🗑️🎵 " ~ (item.name | default('Unknown Song') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️🎵 " ~ (item.name | default('Unknown song') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'MusicAlbum' -%}
-        {{ ("🗑️💿 " ~ (item.name | default('Unknown Album') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️💿 " ~ (item.name | default('Unknown album') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'MusicArtist' -%}
-        {{ ("🗑️🎤 " ~ (item.name | default('Unknown Artist') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️🎤 " ~ (item.name | default('Unknown artist') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Photo' -%}
-        {{ ("🗑️📷 " ~ (item.name | default('Deleted Photo') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️📷 " ~ (item.name | default('Deleted photo') | truncate(200, True, '...'))) | tojson }}
       {%- else -%}
-        {{ ("🗑️📁 " ~ (item.name | default('Unknown ' ~ item.item_type) | truncate(200, True, '...'))) | tojson }}
+        {{ ("🗑️📁 " ~ (item.name | default('Unknown ' ~ (item.item_type | kind_name | lower)) | truncate(200, True, '...'))) | tojson }}
       {%- endif %},
 
-      {#
-        Simple Description for Deleted Items
-        -------------------------------------
-        Keep it concise since the content is being removed
-      #}
+      {# The description: what was removed, kept short #}
       "description": {% if item.item_type == 'Episode' -%}
-        {{ ("**" ~ (item.series_name | default('Unknown Series')) ~ "**\n" ~
-        "S" ~ "%02d"|format(item.season_number or 0) ~ "E" ~ "%02d"|format(item.episode_number or 0) ~ "\n" ~
-        (item.name | default('Unknown Episode')) ~ "\n\n" ~
-        "This item has been removed from the library.") | tojson }}
+        {{ ("**" ~ (item.name | default('Unknown episode')) ~ "**\n\n" ~
+        "This episode has been removed from the library.") | tojson }}
       {%- elif item.item_type in ['Series', 'Season'] -%}
-        {{ ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        {{ ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
         (" (" ~ item.year ~ ")" if item.year else "") ~ "\n\n" ~
         "This item has been removed from the library.") | tojson }}
       {%- elif item.item_type == 'Movie' -%}
-        {{ ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        {{ ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
         (" (" ~ item.year ~ ")" if item.year else "") ~ "\n\n" ~
         "This movie has been removed from the library.") | tojson }}
       {%- elif item.item_type == 'Audio' -%}
-        {{ ("**" ~ (item.name | default('Unknown Song')) ~ "**" ~
+        {{ ("**" ~ (item.name | default('Unknown song')) ~ "**" ~
         (" by " ~ (item.artists | join(', ')) if item.artists is defined and item.artists and item.artists | length > 0 else
          " by " ~ item.album_artist if item.album_artist is defined and item.album_artist else
          "") ~
@@ -68,37 +50,33 @@
          "") ~ "\n\n" ~
         "This track has been removed from the library.") | tojson }}
       {%- elif item.item_type == 'MusicAlbum' -%}
-        {{ ("**" ~ (item.name | default('Unknown Album')) ~ "**" ~
+        {{ ("**" ~ (item.name | default('Unknown album')) ~ "**" ~
         (" by " ~ item.album_artist if item.album_artist is defined and item.album_artist else
          " by " ~ (item.artists | join(', ')) if item.artists is defined and item.artists and item.artists | length > 0 else
          "") ~ "\n\n" ~
         "This album has been removed from the library.") | tojson }}
       {%- else -%}
-        {{ ("**" ~ (item.name | default('Unknown Title')) ~ "**\n\n" ~
+        {{ ("**" ~ (item.name | default('Unknown title')) ~ "**\n\n" ~
         "This item has been removed from the library.") | tojson }}
       {%- endif %},
 
       "color": {{ color }},
 
-      {#
-        Minimal Fields for Deleted Items
-        ---------------------------------
-        Only show essential information since the item is gone
-      #}
+      {# The fields: only the essentials, since the item is gone #}
       {% set field_count = namespace(value=0) %}
       "fields": [
-        {# Item Type Field #}
+        {# Kind #}
         {% if item.item_type and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
           {
             "name": "📁 Type",
-            "value": {{ item.item_type | tojson }},
+            "value": {{ item.item_type | kind_name | tojson }},
             "inline": true
           }
         {%- endif %}
 
-        {# Year Field for Movies/Series #}
+        {# Year, for a movie or series #}
         {% if item.year and item.item_type in ['Movie', 'Series'] and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
@@ -109,7 +87,7 @@
           }
         {%- endif %}
 
-        {# Genre Field #}
+        {# Genres #}
         {% if item.genres and item.genres | length > 0 and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
@@ -120,18 +98,18 @@
           }
         {%- endif %}
 
-        {# File Path if available #}
-        {% if item.file_path and field_count.value < 25 -%}
+        {# The removed file as notifications.deletion_file shows it: its name, its full path, or nothing #}
+        {% if deleted_file and field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
           {
-            "name": "📂 Path",
-            "value": {{ item.file_path | truncate(100, True, '...') | tojson }},
+            "name": "📂 File",
+            "value": {{ deleted_file | truncate(100, True, '...') | tojson }},
             "inline": false
           }
         {%- endif %}
 
-        {# Deletion Timestamp #}
+        {# When it was removed #}
         {% if field_count.value < 25 -%}
           {% if field_count.value > 0 %},{% endif %}
           {% set field_count.value = field_count.value + 1 %}
@@ -143,26 +121,16 @@
         {%- endif %}
       ],
 
-      {#
-        Footer Information
-        ------------------
-        Show server information and timestamp
-      #}
+      {# The footer: the server's name and Jellyfin's icon #}
       "footer": {
-        "text": {{ (item.server_name or 'Jellyfin Server') | tojson }},
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "text": {{ (item.server_name or 'Jellyfin') | tojson }},
+        "icon_url": {{ server_icon_url | tojson }}
       },
 
-      {#
-        Timestamp
-        ---------
-        Use current timestamp for deletion event
-      #}
+      {# The time the message is sent #}
       "timestamp": {{ timestamp | tojson }}
 
-      {#
-        No thumbnail for deleted items since content is gone
-      #}
+      {# No picture: the item is gone #}
     }
   ]
 }

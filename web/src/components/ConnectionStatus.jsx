@@ -5,30 +5,30 @@ import api from '../services/api';
 const ConnectionStatus = () => {
   const [webApiStatus, setWebApiStatus] = useState('checking');
   const [webhookStatus, setWebhookStatus] = useState('checking');
-  const [lastCheck, setLastCheck] = useState(new Date());
+  const [lastCheck, setLastCheck] = useState(() => new Date());
 
-  // The web API reports the webhook service, which it reaches on its own host
-  const checkConnections = async () => {
-    try {
-      const response = await api.get('/api/health', { quiet: true });
-      setWebApiStatus('online');
-      setWebhookStatus(response.data.webhook_service || 'unknown');
-    } catch {
-      setWebApiStatus('offline');
-      setWebhookStatus('offline');
-    }
-
-    setLastCheck(new Date());
-  };
-
+  // Checked at once and every 30 seconds; the web API reports the webhook service, which it reaches on its own host
   useEffect(() => {
-    // Initial check
-    checkConnections();
+    let mounted = true;
+    const report = (webApi, webhook) => {
+      if (mounted) {
+        setWebApiStatus(webApi);
+        setWebhookStatus(webhook);
+        setLastCheck(new Date());
+      }
+    };
+    const checkConnections = () => {
+      api.get('/api/health', { quiet: true }).then(
+        (response) => report('online', response.data.webhook_service || 'unknown'),
+        () => report('offline', 'offline'),
+      );
+    };
 
-    // Check every 30 seconds
+    checkConnections();
     const interval = setInterval(checkConnections, 30000);
 
     return () => {
+      mounted = false;
       clearInterval(interval);
     };
   }, []);
@@ -54,18 +54,18 @@ const ConnectionStatus = () => {
       case 'offline':
       case 'starting':
       case 'unhealthy':
-        return ['fas', 'circle'];
+        return 'circle';
       case 'checking':
-        return ['fas', 'spinner'];
+        return 'spinner';
       default:
-        return ['fas', 'question-circle'];
+        return 'circle-question';
     }
   };
 
   return (
     <div className="flex items-center space-x-4 text-sm">
       <div className="flex items-center space-x-1">
-        <span className="text-gray-500 dark:text-gray-400">Web API:</span>
+        <span className="text-gray-500 dark:text-gray-400">Web interface:</span>
         <span className={`font-medium capitalize ${getStatusColor(webApiStatus)}`}>
           {webApiStatus}
         </span>
@@ -79,7 +79,7 @@ const ConnectionStatus = () => {
       </div>
       
       <div className="flex items-center space-x-1">
-        <span className="text-gray-500 dark:text-gray-400">Webhooks:</span>
+        <span className="text-gray-500 dark:text-gray-400">Webhook service:</span>
         <span className={`font-medium capitalize ${getStatusColor(webhookStatus)}`}>
           {webhookStatus}
         </span>
@@ -93,7 +93,7 @@ const ConnectionStatus = () => {
       </div>
       
       <div className="text-gray-400 dark:text-gray-500 text-xs">
-        Last check: {lastCheck.toLocaleTimeString()}
+        Checked at {lastCheck.toLocaleTimeString()}
       </div>
     </div>
   );

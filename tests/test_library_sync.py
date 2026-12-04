@@ -1,14 +1,16 @@
 """A library sync that stops early returns; the initial sync runs from the background tasks and counts as done once
-it has run through; a manual sync returns while it runs; and before the initial sync has run, an update webhook for
-an item the database lacks stores the item without announcing it."""
+it has run through, and one that did not logs why; a manual sync returns while it runs; and before the initial sync
+has run, an update webhook for an item the database lacks stores the item without announcing it."""
 import asyncio
+import logging
+from datetime import timedelta
 from types import SimpleNamespace
 
 from jellynouncer.webhook_models import WebhookPayload
 
 
 async def test_a_sync_that_stops_early_returns(service):
-    async def stream():
+    async def stream(changed_since=None):
         for _ in range(40):
             yield [{"Id": "x", "Name": "X"}], 40
 
@@ -55,6 +57,53 @@ async def test_an_initial_sync_that_ran_through_with_some_failures_counts_as_don
 
     assert service.initial_sync_complete
     assert (tmp_path / "init_complete").exists()
+
+
+async def test_a_first_sync_that_did_not_run_through_is_tried_again_after_the_sync_interval(service, tmp_path,
+                                                                                         monkeypatch):
+    results = iter([{"status": "warning"}, {"status": "success"}])
+
+    async def sync(background=False):
+        return next(results)
+
+    service.config = SimpleNamespace(server=SimpleNamespace(data_dir=str(tmp_path)),
+                                     database=SimpleNamespace(sync_interval_minutes=10),
+                                     notifications=service.config.notifications)
+    service.initial_sync_complete = False
+    monkeypatch.setattr(service, "sync_jellyfin_library", sync)
+
+    await service._perform_initial_sync()
+    ended = service._last_pass_ended
+    due_at_once, due_later = (service._initial_sync_due(ended + timedelta(minutes=minutes)) for minutes in (1, 10))
+    await service._perform_initial_sync()
+
+    assert (due_at_once, due_later) == (False, True)
+    assert service.initial_sync_complete
+    assert (tmp_path / "init_complete").exists()
+
+
+async def test_a_first_sync_that_did_not_run_through_logs_why(service, tmp_path, monkeypatch):
+    async def empty(background=False):
+        return {"status": "warning", "message": "No items found in library"}
+
+    service.config = SimpleNamespace(server=SimpleNamespace(data_dir=str(tmp_path)),
+                                     database=SimpleNamespace(sync_interval_minutes=10),
+                                     notifications=service.config.notifications)
+    service.initial_sync_complete = False
+    monkeypatch.setattr(service, "sync_jellyfin_library", empty)
+    warnings = []
+    handler = logging.Handler(logging.WARNING)
+    handler.emit = lambda record: warnings.append(record.getMessage())
+    service.logger.addHandler(handler)
+    try:
+        await service._perform_initial_sync()
+    finally:
+        service.logger.removeHandler(handler)
+
+    assert not service.initial_sync_complete
+    assert [warning for warning in warnings if "first library sync" in warning] == [
+        "The first library sync did not run through, so it runs again after the sync interval: "
+        "No items found in library"]
 
 
 async def test_shutting_down_stops_the_deletion_task(service):

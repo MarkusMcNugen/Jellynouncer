@@ -43,3 +43,19 @@ async def test_request_logging_keeps_secrets_out_of_the_log(caplog):
     for secret in ("token-abc", "hunter2", "jellyfin-key-1234"):
         assert secret not in logged
     assert "authorization" in logged
+
+
+async def test_an_answer_carries_its_request_id_but_not_how_long_it_took():
+    scope = {"type": "http", "method": "GET", "path": "/api/health", "query_string": b"", "headers": [],
+             "client": ("192.168.1.5", 5000), "server": ("jellynouncer", 1985), "scheme": "http"}
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def call_next(request):
+        return Response("ok")
+
+    response = await web_api.log_requests(Request(scope, receive), call_next)
+
+    assert len(response.headers["x-request-id"]) == 16
+    assert "x-process-time" not in response.headers

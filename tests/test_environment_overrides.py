@@ -18,6 +18,7 @@ FILE = {
     ("TVDB_SUBSCRIBER_PIN", "4321", lambda config: config.metadata_services.tvdb.subscriber_pin == "4321"),
     ("TMDB_API_KEY", "tmdb-from-env", lambda config: config.metadata_services.tmdb.api_key == "tmdb-from-env"),
     ("OMDB_API_KEY", "omdb-from-env", lambda config: config.metadata_services.omdb.api_key == "omdb-from-env"),
+    ("MDBLIST_API_KEY", "mdb-from-env", lambda config: config.metadata_services.mdblist.api_key == "mdb-from-env"),
     ("BACKUP_MAX_COUNT", "4", lambda config: config.backup.max_backups == 4),
     ("FILTER_DELETES", "false", lambda config: config.notifications.filter_deletes is False),
 ])

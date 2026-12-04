@@ -1,43 +1,43 @@
 {#
-  New Item Compact Template for Jellynouncer
-  ===========================================
-
-  Minimal notification with only essential information.
-  Designed for users who prefer brief notifications.
-
-  Shows: Title, basic quality info, and primary rating only
-  Omits: Detailed metadata, multiple ratings, genres
+  A short new-item message: the title, the picture and sound, and one rating. It leaves out the other details, the
+  genres and the other ratings.
 #}
 {
   "embeds": [
     {
       "title": {% if item.item_type == 'Episode' -%}
-        {{ ("🆕📺 " ~ (item.name | default('Unknown Episode') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕📺 " ~ (item.name | default('Unknown episode') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Series' -%}
-        {{ ("🆕📺 " ~ (item.name | default('Unknown Series') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕📺 " ~ (item.name | default('Unknown series') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Movie' -%}
-        {{ ("🆕🎬 " ~ (item.name | default('Unknown Movie') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕🎬 " ~ (item.name | default('Unknown movie') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Season' -%}
-        {{ ("🆕📺 " ~ (item.series_name | default('Unknown Series')) ~ " - Season " ~ (item.season_number | default('?'))) | tojson }}
+        {{ ("🆕📺 " ~ (item.series_name | default('Unknown series')) ~ " - Season " ~ (item.season_number | default('?'))) | tojson }}
       {%- elif item.item_type == 'Audio' -%}
-        {{ ("🆕🎵 " ~ (item.name | default('Unknown Song') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕🎵 " ~ (item.name | default('Unknown song') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'MusicAlbum' -%}
-        {{ ("🆕💿 " ~ (item.name | default('Unknown Album') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕💿 " ~ (item.name | default('Unknown album') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'MusicArtist' -%}
-        {{ ("🆕🎤 " ~ (item.name | default('Unknown Artist') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕🎤 " ~ (item.name | default('Unknown artist') | truncate(200, True, '...'))) | tojson }}
       {%- elif item.item_type == 'Photo' -%}
-        {{ ("🆕📷 " ~ (item.name | default('New Photo') | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕📷 " ~ (item.name | default('New photo') | truncate(200, True, '...'))) | tojson }}
+      {%- elif item.item_type == 'Book' -%}
+        {{ ("🆕📚 " ~ (item.name | default('Unknown book') | truncate(200, True, '...'))) | tojson }}
+      {%- elif item.item_type == 'AudioBook' -%}
+        {{ ("🆕🎧 " ~ (item.name | default('Unknown audiobook') | truncate(200, True, '...'))) | tojson }}
+      {%- elif item.item_type == 'MusicVideo' -%}
+        {{ ("🆕🎞️ " ~ (item.name | default('Unknown music video') | truncate(200, True, '...'))) | tojson }}
       {%- else -%}
-        {{ ("🆕📁 " ~ (item.name | default('Unknown ' ~ item.item_type) | truncate(200, True, '...'))) | tojson }}
+        {{ ("🆕📁 " ~ (item.name | default('Unknown ' ~ (item.item_type | kind_name | lower)) | truncate(200, True, '...'))) | tojson }}
       {%- endif %},
 
-      {#
-        Simplified Description
-        ----------------------
-        Just the title and basic identifying info
-      #}
+      {# The description: the name and what identifies the item #}
       "description": {% if item.item_type == 'Episode' -%}
         {{ ("**" ~ item.series_name ~ "** - " ~ item.name) | tojson }}
+      {%- elif item.item_type in ['Book', 'AudioBook'] -%}
+        {{ ("**" ~ item.name ~ "**" ~
+        (" (" ~ item.year ~ ")" if item.year else "") ~
+        ((" by " ~ (item.authors | join(', '))) if item.authors else (" by " ~ item.album_artist) if item.album_artist else "")) | tojson }}
       {%- else -%}
         {{ ("**" ~ item.name ~ "**" ~
         (" (" ~ item.year ~ ")" if item.year else "")) | tojson }}
@@ -45,27 +45,21 @@
 
       "color": {{ color }},
 
-      {#
-        Minimal Fields
-        --------------
-        Only show quality and primary rating
-      #}
+      {# The fields: picture and sound, and one rating #}
       "fields": [
         {% set fields_added = namespace(count=0) %}
 
-        {% if item.video_height %}
+        {% if item.resolution %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "📐 Quality",
-          "value": {{ (item.video_height ~ "p" ~
+          "value": {{ (item.resolution ~
             (" " ~ item.video_range if item.video_range and item.video_range != 'SDR' else "")) | tojson }},
           "inline": true
         }
         {% endif %}
 
-        {#
-          Show only IMDb rating for movies/TV, no rating for music
-        #}
+        {# The IMDb rating for movies and TV; music has none #}
         {% if item.omdb and item.omdb.imdb_rating and item.omdb.imdb_rating != 'N/A' %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
@@ -79,11 +73,16 @@
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "⭐ Rating", 
-          "value": {{ ("TVDb: " ~ item.tvdb.rating ~ "/10") | tojson }},
+          "value": {{ ("TheTVDB: " ~ item.tvdb.rating ~ "/10") | tojson }},
           "inline": true
         }
         {% endif %}
       ],
+
+      "footer": {
+        "text": {{ ((item.server_name or 'Jellyfin') ~ credits()) | tojson }},
+        "icon_url": {{ server_icon_url | tojson }}
+      },
 
       "timestamp": {{ timestamp | tojson }}
     }

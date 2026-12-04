@@ -1,42 +1,36 @@
 {#
-  New Item Full Template for Jellynouncer
-  ========================================
-
-  Comprehensive notification with all available metadata.
-  Uses all 25 available fields to show maximum information.
-
-  Includes: All ratings, cast, crew, production info, awards, etc.
+  The fullest new-item message: every detail available, in up to all 25 fields Discord allows, with every rating,
+  the cast and crew, production details and awards.
 #}
 {
   "embeds": [
     {
       "title": {{ ("🆕" ~ 
-        ("📺 " ~ (item.name | default('Unknown Episode') | truncate(200, True, '...')) if item.item_type == 'Episode' else
-         "📺 " ~ (item.name | default('Unknown Series') | truncate(200, True, '...')) if item.item_type == 'Series' else
-         "🎬 " ~ (item.name | default('Unknown Movie') | truncate(200, True, '...')) if item.item_type == 'Movie' else
-         "📺 " ~ (item.series_name | default('Unknown Series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
-         "🎵 " ~ (item.name | default('Unknown Song') | truncate(200, True, '...')) if item.item_type == 'Audio' else
-         "💿 " ~ (item.name | default('Unknown Album') | truncate(200, True, '...')) if item.item_type == 'MusicAlbum' else
-         "🎤 " ~ (item.name | default('Unknown Artist') | truncate(200, True, '...')) if item.item_type == 'MusicArtist' else
-         "📷 " ~ (item.name | default('New Photo') | truncate(200, True, '...')) if item.item_type == 'Photo' else
-         "📁 " ~ (item.name | default('Unknown ' ~ item.item_type) | truncate(200, True, '...'))
+        ("📺 " ~ (item.name | default('Unknown episode') | truncate(200, True, '...')) if item.item_type == 'Episode' else
+         "📺 " ~ (item.name | default('Unknown series') | truncate(200, True, '...')) if item.item_type == 'Series' else
+         "🎬 " ~ (item.name | default('Unknown movie') | truncate(200, True, '...')) if item.item_type == 'Movie' else
+         "📺 " ~ (item.series_name | default('Unknown series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
+         "🎵 " ~ (item.name | default('Unknown song') | truncate(200, True, '...')) if item.item_type == 'Audio' else
+         "💿 " ~ (item.name | default('Unknown album') | truncate(200, True, '...')) if item.item_type == 'MusicAlbum' else
+         "🎤 " ~ (item.name | default('Unknown artist') | truncate(200, True, '...')) if item.item_type == 'MusicArtist' else
+         "📷 " ~ (item.name | default('New photo') | truncate(200, True, '...')) if item.item_type == 'Photo' else
+         "📚 " ~ (item.name | default('Unknown book') | truncate(200, True, '...')) if item.item_type == 'Book' else
+         "🎧 " ~ (item.name | default('Unknown audiobook') | truncate(200, True, '...')) if item.item_type == 'AudioBook' else
+         "🎞️ " ~ (item.name | default('Unknown music video') | truncate(200, True, '...')) if item.item_type == 'MusicVideo' else
+         "📁 " ~ (item.name | default('Unknown ' ~ (item.item_type | kind_name | lower)) | truncate(200, True, '...'))
         )) | tojson }},
 
-      {#
-        Full Description with All Available Info
-        -----------------------------------------
-        Uses maximum description length with full plot/overview
-      #}
+      {# The description: the full overview, as long as Discord allows #}
       "description": {{ (
-        ("**" ~ (item.series_name | default('Unknown Series')) ~ "**\n" ~
+        ("**" ~ (item.series_name | default('Unknown series')) ~ "**\n" ~
          "S" ~ ("%02d" % (item.season_number or 0)) ~ "E" ~ ("%02d" % (item.episode_number or 0)) ~ "\n" ~
-         (item.name | default('Unknown Episode')) ~
+         (item.name | default('Unknown episode')) ~
          ("\n*Originally aired: " ~ item.air_time ~ "*" if item.air_time else "") ~
          ("\n\n" ~ ((item.tvdb.overview[:800] + '...') if item.tvdb.overview | length > 800 else item.tvdb.overview) if item.tvdb and item.tvdb.overview
           else "\n\n" ~ ((item.overview[:800] + '...') if item.overview | length > 800 else item.overview) if item.overview
           else "")
         ) if item.item_type == 'Episode' else
-        ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
          (" (" ~ item.year ~ ")" if item.year else "") ~
          ("\n*\"" ~ item.tmdb.tagline ~ "\"*" if item.tmdb and item.tmdb.tagline else "") ~
          ("\n\n" ~ ((item.tmdb.overview[:800] + '...') if item.tmdb.overview | length > 800 else item.tmdb.overview) if item.tmdb and item.tmdb.overview
@@ -44,28 +38,29 @@
           else "\n\n" ~ ((item.overview[:800] + '...') if item.overview | length > 800 else item.overview) if item.overview
           else "")
         ) if item.item_type == 'Movie' else
-        ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
+         (" (" ~ item.year ~ ")" if item.year else "") ~
+         ((" by " ~ (item.authors | join(', '))) if item.authors else (" by " ~ item.album_artist) if item.album_artist else "") ~
+         ("\n\n" ~ ((item.overview[:2000] + '...') if item.overview | length > 2000 else item.overview) if item.overview else "")
+        ) if item.item_type in ['Book', 'AudioBook'] else
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
          ("\n\n" ~ ((item.overview[:800] + '...') if item.overview | length > 800 else item.overview) if item.overview else "")
         )
       ) | tojson }},
 
       "color": {{ color }},
 
-      {#
-        Maximum Fields with All Metadata
-        ---------------------------------
-        Use all 25 fields to show comprehensive information
-      #}
+      {# The fields: up to all 25 Discord allows #}
       "fields": [
         {% set fields_added = namespace(count=0) %}
 
-        {# Technical specs - up to 6 fields #}
-        {% if item.video_height and fields_added.count < 25 %}
+        {# Picture and sound: up to 6 fields #}
+        {% if item.resolution and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "📐 Quality",
-          "value": {{ ((item.video_height | string) ~ "p" ~
+          "value": {{ (item.resolution ~
             (" " ~ item.video_range if item.video_range and item.video_range != 'SDR' else "")
           ) | tojson }},
           "inline": true
@@ -76,7 +71,7 @@
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "🎞️ Video Codec",
+          "name": "🎞️ Video codec",
           "value": {{ ((item.video_codec | upper) ~
             (" " ~ item.video_profile if item.video_profile else "") ~
             (" @ " ~ ((item.video_bitrate / 1000000) | round(1) | string) ~ " Mbps" if item.video_bitrate else "")
@@ -102,28 +97,38 @@
         }
         {% endif %}
 
-        {# Content information - up to 6 fields #}
-        {% if (item.runtime_ticks or (item.omdb and item.omdb.runtime_minutes)) and fields_added.count < 25 %}
+        {#
+          Content details: up to 7 fields. The running time shows from one minute up, Jellyfin's or else OMDb's:
+          Jellyfin gives a book a placeholder of one second, so a book shows none, and an audiobook's running time is
+          its length
+        #}
+        {% set run_minutes = ((item.runtime_ticks or 0) / 600000000) | int %}
+        {% if run_minutes == 0 and item.omdb and item.omdb.runtime_minutes %}
+          {% set run_minutes = item.omdb.runtime_minutes | int %}
+        {% endif %}
+        {% if item.item_type != 'Book' and run_minutes > 0 and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "⏱️ Runtime",
-          "value": {{ (
-            (((item.runtime_ticks / 600000000) | int / 60) | int | string) ~ "h " ~ ((((item.runtime_ticks / 600000000) | int) % 60) | string) ~ "m"
-            if item.runtime_ticks and ((item.runtime_ticks / 600000000) | int / 60) | int > 0
-            else (((item.runtime_ticks / 600000000) | int) | string) ~ " min"
-            if item.runtime_ticks
-            else ((item.omdb.runtime_minutes / 60) | int | string) ~ "h " ~ (((item.omdb.runtime_minutes % 60)) | string) ~ "m"
-            if item.omdb and item.omdb.runtime_minutes and (item.omdb.runtime_minutes / 60) | int > 0
-            else (item.omdb.runtime_minutes | string) ~ " min"
-            if item.omdb and item.omdb.runtime_minutes
-            else ""
-          ) | tojson }},
+          "name": {{ ("🎧 Length" if item.item_type == 'AudioBook' else "⏱️ Runtime") | tojson }},
+          "value": {{ (((run_minutes / 60) | int | string) ~ "h " ~ ((run_minutes % 60) | string) ~ "m"
+            if (run_minutes / 60) | int > 0 else (run_minutes | string) ~ " min") | tojson }},
           "inline": true
         }
         {% endif %}
 
-        {# Genres with metadata priority #}
+        {# A book's or audiobook's publisher #}
+        {% if item.item_type in ['Book', 'AudioBook'] and item.studios and fields_added.count < 25 %}
+          {% if fields_added.count > 0 %},{% endif %}
+          {% set fields_added.count = fields_added.count + 1 %}
+        {
+          "name": "🏢 Publisher",
+          "value": {{ (item.studios | join(', ')) | tojson }},
+          "inline": true
+        }
+        {% endif %}
+
+        {# Genres, from the best source that has them #}
         {% set display_genres = null %}
         {% if item.item_type in ['Series', 'Season', 'Episode'] %}
           {% if item.tvdb and item.tvdb.genres %}
@@ -157,50 +162,24 @@
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "💾 File Size",
+          "name": "💾 File size",
           "value": {{ (("%.2f" % (item.file_size / 1073741824)) ~ " GB") | tojson }},
           "inline": true
         }
         {% endif %}
 
-        {# Comprehensive inline ratings display #}
-        {% set has_ratings = false %}
-        {% if (item.omdb and (item.omdb.imdb_rating or item.omdb.metascore or
-               item.omdb.ratings_dict.rotten_tomatoes)) or
-               (item.tmdb and item.tmdb.rating_display) or
-               (item.tvdb and item.tvdb.rating) %}
-          {% set has_ratings = true %}
-        {% endif %}
-
-        {% if has_ratings and fields_added.count < 25 %}
-          {%- set rating_parts = [] -%}
-          {%- if item.omdb and item.omdb.imdb_rating and item.omdb.imdb_rating != 'N/A' -%}
-            {%- set rating_parts = rating_parts + ['**IMDb:** ' ~ item.omdb.imdb_rating ~ '/10'] -%}
-          {%- endif -%}
-          {%- if item.omdb and item.omdb.ratings_dict.rotten_tomatoes -%}
-            {%- set rating_parts = rating_parts + ['**RT:** ' ~ item.omdb.ratings_dict.rotten_tomatoes.value] -%}
-          {%- endif -%}
-          {%- if item.omdb and item.omdb.metascore and item.omdb.metascore != 'N/A' -%}
-            {%- set rating_parts = rating_parts + ['**MC:** ' ~ item.omdb.metascore ~ '/100'] -%}
-          {%- endif -%}
-          {%- if item.tmdb and item.tmdb.rating_display -%}
-            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.tmdb.rating_display ~ '/10'] -%}
-          {%- elif item.omdb and item.omdb.ratings_dict.tmdb -%}
-            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.omdb.ratings_dict.tmdb.value] -%}
-          {%- endif -%}
-          {%- if item.tvdb and item.tvdb.rating -%}
-            {%- set rating_parts = rating_parts + ['**TVDb:** ' ~ item.tvdb.rating ~ '/10'] -%}
-          {%- endif %}
+        {# Every rating on one line, each linked to the item's page there #}
+        {% if item.rating_links and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "⭐ Ratings",
-          "value": {{ (rating_parts | join(' • ')) | tojson }},
+          "value": {{ (item.rating_links | rating_line) | tojson }},
           "inline": false
         }
         {% endif %}
 
-        {# Cast and Crew - up to 4 fields #}
+        {# Cast and crew: up to 4 fields #}
         {% if item.omdb and item.omdb.director and item.omdb.director != 'N/A' and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
@@ -231,7 +210,7 @@
         }
         {% endif %}
 
-        {# Production information - up to 5 fields #}
+        {# Production details: up to 5 fields #}
         {% if item.omdb and item.omdb.awards and item.omdb.awards != 'N/A' and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
@@ -264,7 +243,7 @@
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "📈 Box Office",
+          "name": "📈 Box office",
           "value": {{ item.omdb.box_office | tojson }},
           "inline": true
         }
@@ -280,7 +259,7 @@
         }
         {% endif %}
 
-        {# Release information #}
+        {# Release details #}
         {% if item.omdb and item.omdb.released and item.omdb.released != 'N/A' and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
@@ -322,7 +301,7 @@
         }
         {% endif %}
 
-        {# TV-specific fields #}
+        {# Fields for TV only #}
         {% if item.tvdb and item.tvdb.status and fields_added.count < 25 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
@@ -337,19 +316,19 @@
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "⏱️ Avg Runtime",
+          "name": "⏱️ Average runtime",
           "value": {{ ((item.tvdb.average_runtime | string) ~ " min") | tojson }},
           "inline": true
         }
         {% endif %}
 
-        {# External IDs for reference #}
+        {# Links to the item on IMDb, TMDb and TheTVDB #}
         {% if (item.imdb_id or item.tmdb_id or item.tvdb_id) and fields_added.count < 25 %}
           {%- set id_parts = [] -%}
           {%- if item.imdb_id %}{% set id_parts = id_parts + ['[IMDb](https://www.imdb.com/title/' ~ item.imdb_id ~ '/)'] %}{% endif -%}
           {%- if item.tmdb_id and item.item_type == 'Movie' %}{% set id_parts = id_parts + ['[TMDb](https://www.themoviedb.org/movie/' ~ item.tmdb_id ~ ')'] %}{% endif -%}
           {%- if item.tmdb_id and item.item_type in ['Series', 'Season', 'Episode'] %}{% set id_parts = id_parts + ['[TMDb](https://www.themoviedb.org/tv/' ~ item.tmdb_id ~ ')'] %}{% endif -%}
-          {%- if item.tvdb_id %}{% set id_parts = id_parts + ['[TVDb](https://thetvdb.com/series/' ~ item.tvdb_id ~ ')'] %}{% endif %}
+          {%- if item.tvdb_id %}{% set id_parts = id_parts + ['[TheTVDB](https://thetvdb.com/series/' ~ item.tvdb_id ~ ')'] %}{% endif %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
@@ -360,7 +339,7 @@
         {% endif %}
       ],
 
-      {# Image selection with priority #}
+      {# The picture, from the best source that has one #}
       {% if item.item_type == 'Episode' and item.series_id %}
       "thumbnail": {
         "url": {{ thumbnail_url | tojson }}
@@ -384,13 +363,10 @@
       {% endif %}
 
       "footer": {
-        "text": {{ ((item.library_name or 'Jellyfin') ~
-          (" • " ~ item.server_name if item.server_name else "") ~
-          (" • IMDb via OMDb" if item.omdb else "") ~
-          (" • TheTVDB" if item.tvdb else "") ~
-          (" • TMDb" if item.tmdb else "")
+        "text": {{ ((item.server_name or 'Jellyfin') ~
+          credits()
         ) | tojson }},
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "icon_url": {{ server_icon_url | tojson }}
       },
 
       {% if item.item_id %}

@@ -23,26 +23,125 @@ import logging
 import os
 import sys
 import signal
-import platform
 import time
-from multiprocessing import Process, set_start_method
+from multiprocessing import Process
 from typing import Optional
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Set multiprocessing start method for Windows compatibility
-# This doesn't affect Linux/Docker which already use 'fork' by default
-if platform.system() == 'Windows':
-    try:
-        set_start_method('spawn', force=True)
-    except RuntimeError:
-        # Already set, ignore
-        pass
-
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
 from jellynouncer.config_models import ConfigurationValidator, logging_settings
+
+
+def start_webhook_service(log_level: str, log_dir: str) -> None:
+    """Runs the webhook service, logging at log_level into log_dir"""
+    try:
+        # Set environment variable to indicate we're in a subprocess
+        os.environ['JELLYNOUNCER_SUBPROCESS'] = 'webhook'
+
+        # Setup logging for the subprocess but skip the banner
+        # Import here since subprocess needs fresh import
+        from jellynouncer.utils import setup_logging, get_logger
+        setup_logging(log_level, log_dir)
+        logger = get_logger("jellynouncer.launcher")
+
+        # Import here to avoid circular imports
+        from jellynouncer import webhook_api
+
+        port = webhook_api.listener_port()
+        logger.info(f"Starting Webhook Service on port {port}...")
+
+        # Run the webhook service
+        import uvicorn
+        from jellynouncer.security_middleware import uvicorn_settings
+        uvicorn.run(
+            "jellynouncer.webhook_api:app",
+            host="0.0.0.0",
+            port=port,
+            log_level=log_level.lower(),
+            access_log=False,  # We have our own logging
+            **uvicorn_settings()
+        )
+    except Exception as e:
+        # Log to main log file for visibility
+        import traceback
+        try:
+            logger = get_logger("jellynouncer.launcher")
+        except Exception:
+            # Fallback if logger isn't available
+            print(f"Webhook service failed: {e}")
+            traceback.print_exc()
+        else:
+            logger.error(f"Webhook service failed: {e}")
+            logger.error(f"Full traceback:\n{traceback.format_exc()}")
+        sys.exit(1)
+
+
+def start_web_service(log_level: str, log_dir: str) -> None:
+    """Runs the web interface, logging at log_level into log_dir"""
+    try:
+        # Set environment variable to indicate we're in a subprocess
+        os.environ['JELLYNOUNCER_SUBPROCESS'] = 'web'
+
+        # The web log is this process's only log: every component's lines go to it, the launcher's among them
+        from jellynouncer.utils import setup_web_logging
+        setup_web_logging(log_level, log_dir, every_component=True)
+        logger = get_logger("jellynouncer.launcher")
+        logger.info(f"Web service process started (PID {os.getpid()})")
+
+        # Imported in the subprocess, which needs its own import
+        from jellynouncer import web_api
+
+        logger.info("Starting Web Interface...")
+
+        # The port, and the certificate files when HTTPS is configured
+        listener = web_api.listener_settings()
+
+        port = listener["port"]
+        protocol = "https" if "ssl_certfile" in listener else "http"
+
+        logger.info(f"Web Interface will be available at {protocol}://localhost:{port}")
+
+        # Run the web interface
+        import uvicorn
+        from jellynouncer.security_middleware import uvicorn_settings
+        logger.info(f"Starting uvicorn on port {port}...")
+        uvicorn.run(
+            "jellynouncer.web_api:app",
+            host="0.0.0.0",
+            log_level=log_level.lower(),
+            access_log=False,  # We have our own logging
+            **listener,
+            **uvicorn_settings()
+        )
+    except Exception as e:
+        # Logged like the process's other lines, to the web log and the console; printed when that raises
+        import traceback
+        try:
+            main_logger = get_logger("jellynouncer.launcher")
+            main_logger.error(f"Web service failed: {e}")
+            main_logger.error(f"Full traceback:\n{traceback.format_exc()}")
+        except Exception:
+            # Fallback if logger isn't available
+            print(f"Web service failed: {e}")
+            traceback.print_exc()
+        sys.exit(1)
+
+
+# The services a service process runs, by the name the launcher gives it
+SERVICES = {"webhook": start_webhook_service, "web": start_web_service}
+
+
+def run_as_service_process(service: str, log_level: str, log_dir: str) -> None:
+    """A service process's entry: a stop signal ends the process by its default action, then the named service runs.
+    The launcher's own handler acts on the launcher's processes and fails in a service process once its server has
+    shut down and handed the signal back. The arguments are plain values because every start method but fork,
+    forkserver (Linux's default) and spawn among them, pickles them for the new process."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    SERVICES[service](log_level, log_dir)
 
 
 class ServiceLauncher:
@@ -58,101 +157,6 @@ class ServiceLauncher:
         # read the configuration
         self.log_level, self.log_dir = logging_settings()
 
-    def start_webhook_service(self):
-        """Start the webhook service in a separate process"""
-        try:
-            # Set environment variable to indicate we're in a subprocess
-            os.environ['JELLYNOUNCER_SUBPROCESS'] = 'webhook'
-            
-            # Setup logging for the subprocess but skip the banner
-            # Import here since subprocess needs fresh import
-            from jellynouncer.utils import setup_logging, get_logger
-            setup_logging(self.log_level, self.log_dir)
-            logger = get_logger("launcher.webhook_subprocess")
-            
-            # Import here to avoid circular imports
-            from jellynouncer import webhook_api
-            
-            port = webhook_api.listener_port()
-            logger.info(f"Starting Webhook Service on port {port}...")
-
-            # Run the webhook service
-            import uvicorn
-            from jellynouncer.security_middleware import proxy_settings
-            uvicorn.run(
-                "jellynouncer.webhook_api:app",
-                host="0.0.0.0",
-                port=port,
-                log_level=self.log_level.lower(),
-                access_log=False,  # We have our own logging
-                **proxy_settings()
-            )
-        except Exception as e:
-            # Log to main log file for visibility
-            import traceback
-            try:
-                logger = get_logger("launcher.webhook")
-            except Exception:
-                # Fallback if logger isn't available
-                print(f"Webhook service failed: {e}")
-                traceback.print_exc()
-            else:
-                logger.error(f"Webhook service failed: {e}")
-                logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            sys.exit(1)
-    
-    def start_web_service(self):
-        """Start the web interface in a separate process"""
-        try:
-            # Set environment variable to indicate we're in a subprocess
-            os.environ['JELLYNOUNCER_SUBPROCESS'] = 'web'
-
-            # Setup logging for the subprocess but skip the banner
-            from jellynouncer.utils import setup_web_logging, get_web_logger
-            setup_web_logging(self.log_level, self.log_dir)
-            logger = get_web_logger("launcher.web_subprocess")
-            logger.info(f"Web service process started (PID {os.getpid()})")
-
-            # Imported in the subprocess, which needs its own import
-            from jellynouncer import web_api
-
-            logger.info("Starting Web Interface...")
-            
-            # The port, and the certificate files when HTTPS is configured
-            listener = web_api.listener_settings()
-            
-            port = listener["port"]
-            protocol = "https" if "ssl_certfile" in listener else "http"
-            
-            logger.info(f"Web Interface will be available at {protocol}://localhost:{port}")
-            
-            # Run the web interface
-            import uvicorn
-            from jellynouncer.security_middleware import proxy_settings
-            logger.info(f"Starting uvicorn on port {port}...")
-            uvicorn.run(
-                "jellynouncer.web_api:app",
-                host="0.0.0.0",
-                log_level=self.log_level.lower(),
-                access_log=False,  # We have our own logging
-                **listener,
-                **proxy_settings()
-            )
-        except Exception as e:
-            # Log to main log file for visibility
-            import traceback
-            try:
-                # Try to log to main log file
-                from jellynouncer.utils import get_logger
-                main_logger = get_logger("launcher.web")
-                main_logger.error(f"Web service failed: {e}")
-                main_logger.error(f"Full traceback:\n{traceback.format_exc()}")
-            except Exception:
-                # Fallback if logger isn't available
-                print(f"Web service failed: {e}")
-                traceback.print_exc()
-            sys.exit(1)
-    
     def signal_handler(self, signum, frame):
         """Handle shutdown signals gracefully"""
         # frame parameter is required by signal handler signature but not used
@@ -222,7 +226,7 @@ class ServiceLauncher:
             setup_logging(self.log_level, self.log_dir, file_owner=False)
 
             # Now initialize the logger after setup_logging
-            self.logger = get_logger("launcher")
+            self.logger = get_logger("jellynouncer.launcher")
 
             # Log startup banner
             log_jellynouncer_startup()
@@ -248,8 +252,9 @@ class ServiceLauncher:
 
             if run_mode in ["all", "both"]:
                 # Start both services
-                self.webhook_process = Process(target=self.start_webhook_service)
-                self.web_process = Process(target=self.start_web_service)
+                self.webhook_process = Process(target=run_as_service_process,
+                                               args=("webhook", self.log_level, self.log_dir))
+                self.web_process = Process(target=run_as_service_process, args=("web", self.log_level, self.log_dir))
                 
                 self.webhook_process.start()
                 self.web_process.start()
@@ -261,13 +266,13 @@ class ServiceLauncher:
                 # Run only webhook service
                 self.logger.info("Running webhook service only")
                 self.single_service_mode = True
-                self.start_webhook_service()
+                start_webhook_service(self.log_level, self.log_dir)
                 
             elif run_mode == "web":
                 # Run only web interface
                 self.logger.info("Running web interface only")
                 self.single_service_mode = True
-                self.start_web_service()
+                start_web_service(self.log_level, self.log_dir)
                 
             else:
                 self.logger.error(f"Unknown run mode: {run_mode}")

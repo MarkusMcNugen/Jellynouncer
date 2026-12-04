@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 import logger from '../services/logger';
 
 /**
@@ -7,15 +7,17 @@ import logger from '../services/logger';
  */
 const withLifecycleLogging = (Component, componentName) => {
   return function LoggedComponent(props) {
-    // Log when component is about to mount
-    useEffect(() => {
+    // The mount log reads the props as they are when the component mounts
+    const logMount = useEffectEvent(() => {
       logger.info(`[LIFECYCLE] ${componentName}: Mounting component`, {
         props: Object.keys(props),
         timestamp: new Date().toISOString(),
         pathname: window.location.pathname
       });
+    });
 
-      // Component mounted successfully
+    useEffect(() => {
+      logMount();
       logger.debug(`[LIFECYCLE] ${componentName}: Component mounted successfully`);
 
       // Cleanup function - runs on unmount
@@ -25,8 +27,7 @@ const withLifecycleLogging = (Component, componentName) => {
           pathname: window.location.pathname
         });
       };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []); // Empty dependency array - only run on mount/unmount
+    }, []);
 
     // Log any prop changes
     useEffect(() => {
@@ -36,23 +37,10 @@ const withLifecycleLogging = (Component, componentName) => {
       });
     }, [props]);
 
-    // Log that we're about to render
-    logger.debug(`[LIFECYCLE] ${componentName}: Rendering component`, {
-      timestamp: new Date().toISOString()
-    });
+    // Log that we're about to render; the logger stamps each entry with its time
+    logger.debug(`[LIFECYCLE] ${componentName}: Rendering component`);
 
-    try {
-      // Attempt to render the component
-      return <Component {...props} />;
-    } catch (error) {
-      // Log any rendering errors
-      logger.error(`[LIFECYCLE] ${componentName}: Render error`, {
-        error: error.message,
-        stack: error.stack,
-        timestamp: new Date().toISOString()
-      });
-      throw error; // Re-throw to let React handle it
-    }
+    return <Component {...props} />;
   };
 };
 

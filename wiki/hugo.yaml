@@ -1,0 +1,74 @@
+# Hugo and Hextra configuration for the Jellynouncer wiki, laid out as
+# github.com/imfing/hextra-starter-template lays out a site.
+
+baseURL: https://wiki.variablyconstant.com/jellynouncer/
+title: Jellynouncer Wiki
+locale: en-us
+enableRobotsTXT: true
+enableGitInfo: true
+
+module:
+  hugoVersion:
+    extended: true
+    min: 0.166.0
+  imports:
+    - path: github.com/imfing/hextra
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - identifier: docs
+      name: Docs
+      pageRef: /docs
+      weight: 1
+    - name: Search
+      weight: 2
+      params:
+        type: search
+    - name: GitHub
+      weight: 3
+      url: https://github.com/MarkusMcNugen/Jellynouncer
+      params:
+        icon: github
+
+params:
+  description: Announces new and upgraded media from your Jellyfin library in Discord.
+
+  navbar:
+    displayTitle: true
+    displayLogo: true
+    logo:
+      path: images/jellynouncer.png
+      width: 32
+      height: 32
+
+  page:
+    width: wide
+
+  theme:
+    default: system
+    displayToggle: true
+
+  footer:
+    displayCopyright: true
+    displayPoweredBy: true
+
+  editURL:
+    enable: true
+    base: https://github.com/MarkusMcNugen/Jellynouncer/edit/main/wiki/content
+
+  search:
+    enable: true
+    type: flexsearch
+    flexsearch:
+      index: content
+      tokenize: forward
+
+  toc:
+    displayTags: true

@@ -1,33 +1,23 @@
 {#
-  Upgraded Item Compact Template for Jellynouncer
-  ================================================
-
-  Minimal upgrade notification showing only essential changes.
-  Perfect for users who want brief upgrade notifications.
-
-  Shows: Title, primary change, new quality
-  Omits: Detailed metadata, multiple ratings, full change list
+  A short upgrade message: the title, the main change and the new quality. It leaves out the other details, the
+  ratings and the other changes.
 #}
 {
   "embeds": [
     {
       "title": {{ ("⬆️" ~ 
-        ("📺 " ~ (item.name | default('Unknown Episode') | truncate(200, True, '...')) if item.item_type == 'Episode' else
-         "📺 " ~ (item.name | default('Unknown Series') | truncate(200, True, '...')) if item.item_type == 'Series' else
-         "🎬 " ~ (item.name | default('Unknown Movie') | truncate(200, True, '...')) if item.item_type == 'Movie' else
-         "📺 " ~ (item.series_name | default('Unknown Series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
-         "🎵 " ~ (item.name | default('Unknown Song') | truncate(200, True, '...')) if item.item_type == 'Audio' else
-         "💿 " ~ (item.name | default('Unknown Album') | truncate(200, True, '...')) if item.item_type == 'MusicAlbum' else
-         "🎤 " ~ (item.name | default('Unknown Artist') | truncate(200, True, '...')) if item.item_type == 'MusicArtist' else
+        ("📺 " ~ (item.name | default('Unknown episode') | truncate(200, True, '...')) if item.item_type == 'Episode' else
+         "📺 " ~ (item.name | default('Unknown series') | truncate(200, True, '...')) if item.item_type == 'Series' else
+         "🎬 " ~ (item.name | default('Unknown movie') | truncate(200, True, '...')) if item.item_type == 'Movie' else
+         "📺 " ~ (item.series_name | default('Unknown series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
+         "🎵 " ~ (item.name | default('Unknown song') | truncate(200, True, '...')) if item.item_type == 'Audio' else
+         "💿 " ~ (item.name | default('Unknown album') | truncate(200, True, '...')) if item.item_type == 'MusicAlbum' else
+         "🎤 " ~ (item.name | default('Unknown artist') | truncate(200, True, '...')) if item.item_type == 'MusicArtist' else
          "📷 " ~ (item.name | default('Photo') | truncate(200, True, '...')) if item.item_type == 'Photo' else
-         "📁 " ~ (item.name | default('Unknown ' ~ item.item_type) | truncate(200, True, '...'))
-        ) ~ " Upgraded") | tojson }},
+         "📁 " ~ (item.name | default('Unknown ' ~ (item.item_type | kind_name | lower)) | truncate(200, True, '...'))
+        ) ~ " upgraded") | tojson }},
 
-      {#
-        Simplified Description
-        ----------------------
-        Just the title and main upgrade info
-      #}
+      {# The description: the name, and the series for an episode #}
       "description": {{ (
         ("**" ~ item.series_name ~ "** - " ~ item.name) if item.item_type == 'Episode'
         else ("**" ~ item.name ~ "**" ~ (" (" ~ item.year ~ ")" if item.year else ""))
@@ -38,14 +28,12 @@
       "fields": [
         {% set fields_added = namespace(count=0) %}
 
-        {#
-          Show only the primary upgrade
-        #}
+        {# Only the main change #}
         {% if changes and changes | length > 0 %}
           {% set primary_change = changes[0] %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "🔄 Upgraded",
+          "name": {{ ("🔄 " ~ (primary_change.type | change_name)) | tojson }},
           "value": {{ ((primary_change.old_value or 'Unknown') ~ " → **" ~ (primary_change.new_value or 'Unknown') ~ "**" ~
             (" (+" ~ ((changes | length - 1) | string) ~ " more)" if changes | length > 1 else "")
           ) | tojson }},
@@ -53,17 +41,23 @@
         }
         {% endif %}
 
-        {% if item.video_height %}
+        {# The resolution now, unless the change shown above is the resolution change that already says it #}
+        {% if item.resolution and not (changes and changes[0].type == 'resolution') %}
           {% if fields_added.count > 0 %},{% endif %}
         {
-          "name": "📐 New Quality",
-          "value": {{ ((item.video_height | string) ~ "p" ~
+          "name": "📐 New quality",
+          "value": {{ (item.resolution ~
             (" " ~ item.video_range if item.video_range and item.video_range != 'SDR' else "")
           ) | tojson }},
           "inline": true
         }
         {% endif %}
       ],
+
+      "footer": {
+        "text": {{ ((item.server_name or 'Jellyfin') ~ credits()) | tojson }},
+        "icon_url": {{ server_icon_url | tojson }}
+      },
 
       "timestamp": {{ timestamp | tojson }}
     }

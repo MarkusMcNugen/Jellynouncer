@@ -9,8 +9,8 @@
  * - Automatic environment detection
  * - Performance monitoring
  * 
- * All logs are sent to the backend API which writes them to jellynouncer.log
- * alongside server logs for unified debugging.
+ * All logs are sent to the backend API, which writes them to the page log,
+ * jellynouncer-client.log, apart from the server's own logs.
  */
 
 import log from 'loglevel';
@@ -24,6 +24,36 @@ const LOG_STORAGE_KEY = 'jellynouncer_pending_logs_redacted';
 const UNREDACTED_LOG_STORAGE_KEY = 'jellynouncer_pending_logs';
 const SESSION_ID_KEY = 'jellynouncer_session_id';
 const REDACTED = '[redacted]';
+// What one report to the server may hold: at most this many entries, each at most this many bytes serialized, a
+// little under the server's 8192
+export const MAX_REPORT_ENTRIES = 100;
+export const MAX_ENTRY_BYTES = 8000;
+// The most entries kept waiting while the server cannot be reached; the oldest go first
+const MAX_QUEUED_LOGS = 500;
+const CUT_MARK = ' [cut]';
+const encoder = new TextEncoder();
+const sizeOf = (entry) => encoder.encode(JSON.stringify(entry)).length;
+
+// The entry, cut to fit in MAX_ENTRY_BYTES: its page address and browser shortened, its metadata replaced by a note
+// when they do not fit beside the message, and then the end of its message cut, keeping the start, which says what
+// happened
+export function fitEntry(entry) {
+  let fitted = {
+    ...entry,
+    url: String(entry.url ?? '').slice(0, 2048),
+    userAgent: entry.userAgent == null ? entry.userAgent : String(entry.userAgent).slice(0, 512),
+  };
+  if (sizeOf(fitted) > MAX_ENTRY_BYTES) {
+    fitted = { ...fitted, metadata: { omitted: 'too large to send' } };
+  }
+  // Removing a character removes at least a byte of the serialized entry, so one cut is enough
+  const over = sizeOf(fitted) - MAX_ENTRY_BYTES;
+  if (over > 0) {
+    const message = String(fitted.message ?? '');
+    fitted = { ...fitted, message: message.slice(0, Math.max(0, message.length - over - CUT_MARK.length)) + CUT_MARK };
+  }
+  return fitted;
+}
 
 // Keys whose values never leave the browser: passwords, tokens, secrets, API keys, PINs, credentials,
 // cookies, authorization headers and Discord webhook URLs.
@@ -232,7 +262,10 @@ class ClientLogger {
     };
     
     this.logQueue.push(logEntry);
-    
+    if (this.logQueue.length > MAX_QUEUED_LOGS) {
+      this.logQueue.splice(0, this.logQueue.length - MAX_QUEUED_LOGS);
+    }
+
     // Check if we should send immediately
     if (this.logQueue.length >= LOG_BATCH_SIZE) {
       this.flushLogs();
@@ -311,37 +344,21 @@ class ClientLogger {
       return;
     }
     
+    // One report of at most MAX_REPORT_ENTRIES entries, each cut to fit; the batch timer sends the rest
     this.isSending = true;
-    const logsToSend = [...this.logQueue];
-    this.logQueue = [];
-    
+    const logsToSend = this.logQueue.slice(0, MAX_REPORT_ENTRIES).map(fitEntry);
+    this.logQueue = this.logQueue.slice(MAX_REPORT_ENTRIES);
+    const report = () => JSON.stringify({
+      logs: logsToSend,
+      sessionId: this.sessionId,
+      timestamp: new Date().toISOString()
+    });
+
     try {
-      const sendLogs = async () => {
-        const response = await fetch('/api/logs/client', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            logs: logsToSend,
-            sessionId: this.sessionId,
-            timestamp: new Date().toISOString()
-          })
-        });
-        
-        if (!response.ok) {
-          throw new Error(`Failed to send logs: ${response.status}`);
-        }
-      };
-      
       if (synchronous) {
         // Use sendBeacon for synchronous sending on page unload
-        const blob = new Blob([JSON.stringify({
-          logs: logsToSend,
-          sessionId: this.sessionId,
-          timestamp: new Date().toISOString()
-        })], { type: 'application/json' });
-        
+        const blob = new Blob([report()], { type: 'application/json' });
+
         if (navigator.sendBeacon) {
           navigator.sendBeacon('/api/logs/client', blob);
         } else {
@@ -349,19 +366,27 @@ class ClientLogger {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', '/api/logs/client', false);
           xhr.setRequestHeader('Content-Type', 'application/json');
-          xhr.send(JSON.stringify({
-            logs: logsToSend,
-            sessionId: this.sessionId,
-            timestamp: new Date().toISOString()
-          }));
+          xhr.send(report());
         }
       } else {
-        await sendLogs();
+        const response = await fetch('/api/logs/client', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: report()
+        });
+        if (response.status === 413 || response.status === 422) {
+          // Refused as too large or malformed, so sending it again would be refused again
+          console.error(`The server refused ${logsToSend.length} log entries with ${response.status}; they are dropped`);
+        } else if (!response.ok) {
+          throw new Error(`Failed to send logs: ${response.status}`);
+        }
       }
-      
+
     } catch (error) {
-      // Re-add logs to queue on failure
-      this.logQueue = [...logsToSend, ...this.logQueue];
+      // Kept to send again, newest last, within MAX_QUEUED_LOGS
+      this.logQueue = [...logsToSend, ...this.logQueue].slice(-MAX_QUEUED_LOGS);
       this.savePendingLogs();
       console.error('Failed to send logs to server:', error);
     } finally {

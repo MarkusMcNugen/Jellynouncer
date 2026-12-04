@@ -18,6 +18,7 @@ CATEGORY_BY_ITEM_TYPE = {
     "Audio": "music",
     "MusicAlbum": "music",
     "MusicArtist": "music",
+    "MusicVideo": "music",
 }
 
 # The web interface offers none, event, type and all; the other spellings come from the README and from

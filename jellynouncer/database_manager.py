@@ -26,7 +26,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dataclasses import asdict
-from typing import Dict, Any, AsyncIterator, Optional, List
+from typing import Dict, Any, AsyncIterator, Awaitable, Callable, Iterable, Optional, List, Tuple, TypeVar
 
 import aiosqlite
 
@@ -42,18 +42,33 @@ JSON_LIST_FIELDS = ("subtitle_languages", "subtitle_formats")
 CONNECTION_PRAGMAS = ("PRAGMA busy_timeout=30000", "PRAGMA synchronous=NORMAL", "PRAGMA temp_store=memory",
                       "PRAGMA mmap_size=268435456")
 
+# How long a write that webhooks and deletions rely on keeps being tried while another connection holds the write
+# lock; each try first waits out the connection's busy timeout
+LOCKED_WRITE_LIMIT_SECONDS = 600
 
-def media_row(item: DatabaseItem, stored_timestamp: Optional[str], update_timestamp: bool) -> Dict[str, Any]:
-    """The media_items row for an item: its fields with the JSON list fields serialized, and timestamp_created set
-    to now when update_timestamp is True, else kept from the stored row when there is one."""
+WriteResult = TypeVar("WriteResult")
+
+
+def database_locked(error: sqlite3.OperationalError) -> bool:
+    """Whether error is SQLite's busy error, any of its extended codes included: another connection held the write
+    lock past this one's busy timeout."""
+    return error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+
+
+def media_row(item: DatabaseItem, stored: Optional[Dict[str, Any]], update_timestamp: bool) -> Dict[str, Any]:
+    """The media_items row for an item: its fields with the JSON list fields serialized; timestamp_created set to now
+    when update_timestamp is True, else kept from the stored row when there is one; and, when the item carries no
+    whole copy, the stored row's whole copy and its Etag, so a sync pass that read the item light leaves them."""
     row = asdict(item)
     for field_name in JSON_LIST_FIELDS:
         if row.get(field_name) is not None:
             row[field_name] = json.dumps(row[field_name])
     if update_timestamp:
         row["timestamp_created"] = datetime.now(timezone.utc).isoformat()
-    elif stored_timestamp:
-        row["timestamp_created"] = stored_timestamp
+    elif stored and stored.get("timestamp_created"):
+        row["timestamp_created"] = stored["timestamp_created"]
+    if row["jellyfin_item"] is None and stored and stored.get("jellyfin_item") is not None:
+        row["jellyfin_item"], row["jellyfin_etag"] = stored["jellyfin_item"], stored.get("jellyfin_etag")
     return row
 
 
@@ -193,6 +208,20 @@ class DatabaseManager:
                     pass
             yield db
 
+    async def _write_until_unlocked(self, what: str, write: Callable[[], Awaitable[WriteResult]]) -> WriteResult:
+        """Runs write, a write that webhooks and deletions rely on, and runs it again each time the database stays
+        locked past the connection's busy timeout, with a warning naming what, until LOCKED_WRITE_LIMIT_SECONDS have
+        passed. Returns what write returns; any other error, or a lock still held at the limit, is raised."""
+        started = time.monotonic()
+        while True:
+            try:
+                return await write()
+            except sqlite3.OperationalError as error:
+                waited = time.monotonic() - started
+                if not database_locked(error) or waited >= LOCKED_WRITE_LIMIT_SECONDS:
+                    raise
+                self.logger.warning(f"The database stayed locked for {waited:.0f} s while {what}; trying again")
+
     async def initialize(self) -> None:
         """
         Initialize database tables and configure SQLite settings.
@@ -317,6 +346,12 @@ class DatabaseManager:
                         library_name              TEXT,                      -- Jellyfin library name
 
                         -- =============================================================================
+                        -- WHOLE ITEM (every field Jellyfin returned, compressed JSON, and its Etag)
+                        -- =============================================================================
+                        jellyfin_item             BLOB,
+                        jellyfin_etag             TEXT,
+
+                        -- =============================================================================
                         -- INTERNAL TRACKING
                         -- =============================================================================
                         content_hash              TEXT NOT NULL,             -- Blake2b hash for change detection
@@ -344,6 +379,27 @@ class DatabaseManager:
                 await db.execute(
                     "CREATE INDEX IF NOT EXISTS idx_audio_specs ON media_items(audio_codec, audio_channels)")
 
+                # An item Jellyfin no longer has keeps its row, marked with when it went, for
+                # database.deleted_item_retention_days; a database made before the column gets it here
+                columns = {row[1] for row in await (await db.execute("PRAGMA table_info(media_items)")).fetchall()}
+                if "deleted_at" not in columns:
+                    await db.execute("ALTER TABLE media_items ADD COLUMN deleted_at TEXT")
+                await db.execute("CREATE INDEX IF NOT EXISTS idx_deleted_at ON media_items(deleted_at)")
+                # Each item's whole copy as Jellyfin returned it, and its Etag; the next full sync fills them for
+                # the items a database made before these columns holds
+                for column, kind in (("jellyfin_item", "BLOB"), ("jellyfin_etag", "TEXT")):
+                    if column not in columns:
+                        await db.execute(f"ALTER TABLE media_items ADD COLUMN {column} {kind}")
+
+                # Deletions waiting to be announced: the webhook each came in, and when the item went
+                await db.execute("""
+                    CREATE TABLE IF NOT EXISTS deletion_announcements (
+                        item_id TEXT PRIMARY KEY,
+                        payload TEXT NOT NULL,
+                        deleted_at TEXT NOT NULL
+                    )
+                """)
+
                 # Create sync status tracking table for monitoring library synchronization
                 await db.execute("""
                                  CREATE TABLE IF NOT EXISTS sync_status
@@ -364,6 +420,12 @@ class DatabaseManager:
                                      CURRENT_TIMESTAMP
                                  )
                                  """)
+                # Where the next changes pass reads from (when the last complete pass began) and when the last
+                # complete full check began; a database made before these columns gets them here
+                sync_columns = {row[1] for row in await (await db.execute("PRAGMA table_info(sync_status)")).fetchall()}
+                for column in ("changes_since", "last_full_check"):
+                    if column not in sync_columns:
+                        await db.execute(f"ALTER TABLE sync_status ADD COLUMN {column} TEXT")
 
                 # The library sync in progress: one row while a sync runs, read by the web interface's overview
                 await db.execute("""
@@ -401,12 +463,15 @@ class DatabaseManager:
                         total_watch_time_minutes INTEGER DEFAULT 0,
                         library_stats TEXT,  -- JSON with per-library stats
                         plugin_stats TEXT,   -- JSON with plugin information
-                        system_info TEXT,     -- JSON with system information
                         last_error TEXT,
                         last_check TIMESTAMP
                     )
                 """)
-                
+                # jellyfin_stats has no system_info column; a database that has one loses it here
+                stats_columns = {row[1] for row in await (await db.execute("PRAGMA table_info(jellyfin_stats)")).fetchall()}
+                if "system_info" in stats_columns:
+                    await db.execute("ALTER TABLE jellyfin_stats DROP COLUMN system_info")
+
                 # Create index for quick lookups
                 await db.execute("""
                     CREATE INDEX IF NOT EXISTS idx_jellyfin_stats_timestamp 
@@ -457,7 +522,8 @@ class DatabaseManager:
 
     async def save_item(self, item: DatabaseItem, update_timestamp: bool = True) -> bool:
         """
-        Save or update a media item in the database.
+        Save or update a media item in the database. While another connection holds the write lock, the save is
+        tried again for up to LOCKED_WRITE_LIMIT_SECONDS.
 
         This method handles both new item insertion and existing item updates
         using SQLite's INSERT OR REPLACE functionality. It automatically
@@ -496,19 +562,21 @@ class DatabaseManager:
             This method handles JSON serialization automatically for
             list fields like genres, studios, tags, and artists.
         """
-        try:
+        async def write() -> None:
             async with self._connect() as db:
-                stored_timestamp = None
-                if not update_timestamp:
-                    cursor = await db.execute("SELECT timestamp_created FROM media_items WHERE item_id = ?",
-                                              (item.item_id,))
-                    stored = await cursor.fetchone()
-                    stored_timestamp = stored[0] if stored else None
-                row = media_row(item, stored_timestamp, update_timestamp)
+                db.row_factory = aiosqlite.Row
+                cursor = await db.execute(
+                    "SELECT timestamp_created, jellyfin_item, jellyfin_etag FROM media_items WHERE item_id = ?",
+                    (item.item_id,))
+                stored = await cursor.fetchone()
+                row = media_row(item, dict(stored) if stored else None, update_timestamp)
                 await db.execute(upsert_sql(row), list(row.values()))
                 await db.commit()
-                self.logger.debug(f"Successfully saved item: {item.name} ({item.item_id})")
-                return True
+
+        try:
+            await self._write_until_unlocked(f"saving {item.name} ({item.item_id})", write)
+            self.logger.debug(f"Successfully saved item: {item.name} ({item.item_id})")
+            return True
 
         except Exception as e:
             self.logger.error(f"Failed to save item {item.item_id}: {e}")
@@ -571,6 +639,20 @@ class DatabaseManager:
             self.logger.error(f"Failed to retrieve item {item_id}: {e}")
             return None
 
+    async def stored_whole_etags(self, item_ids: List[str]) -> Dict[str, Optional[str]]:
+        """For each of item_ids that is stored, the Etag of its stored whole copy, or None when it has none; an id
+        that is not stored is left out."""
+        etags: Dict[str, Optional[str]] = {}
+        async with self._connect() as db:
+            for start in range(0, len(item_ids), 500):
+                chunk = item_ids[start:start + 500]
+                cursor = await db.execute(
+                    "SELECT item_id, jellyfin_etag, jellyfin_item IS NOT NULL FROM media_items "
+                    f"WHERE item_id IN ({','.join('?' * len(chunk))})", chunk)
+                for item_id, etag, whole in await cursor.fetchall():
+                    etags[item_id] = etag if whole else None
+        return etags
+
     async def save_items_batch(self, items: List[DatabaseItem], update_timestamp: bool = False) -> Dict[str, int]:
         """
         Saves many media items, writing only the rows that differ from the stored ones. The stored rows are read
@@ -621,7 +703,7 @@ class DatabaseManager:
                 for item in items:
                     current = stored.get(item.item_id)
                     try:
-                        row = media_row(item, current["timestamp_created"] if current else None, update_timestamp)
+                        row = media_row(item, current, update_timestamp)
                     except (TypeError, ValueError) as error:
                         self.logger.warning(f"Failed to prepare item {item.item_id}: {error}")
                         failed += 1
@@ -730,7 +812,8 @@ class DatabaseManager:
 
     async def delete_item(self, item_id: str) -> bool:
         """
-        Delete a media item from the database.
+        Delete a media item from the database. While another connection holds the write lock, the deletion is tried
+        again for up to LOCKED_WRITE_LIMIT_SECONDS.
 
         This method removes an item completely from the database. Use with caution
         as this operation cannot be undone.
@@ -749,21 +832,20 @@ class DatabaseManager:
                 logger.info("Item deleted successfully")
             ```
         """
-        try:
+        async def write() -> int:
             async with self._connect() as db:
-                cursor = await db.execute(
-                    "DELETE FROM media_items WHERE item_id = ?",
-                    (item_id,)
-                )
+                cursor = await db.execute("DELETE FROM media_items WHERE item_id = ?", (item_id,))
                 await db.commit()
+                return cursor.rowcount
 
-                deleted_count = cursor.rowcount
-                if deleted_count > 0:
-                    self.logger.debug(f"Deleted item: {item_id}")
-                    return True
-                else:
-                    self.logger.warning(f"Item not found for deletion: {item_id}")
-                    return False
+        try:
+            deleted_count = await self._write_until_unlocked(f"deleting {item_id}", write)
+            if deleted_count > 0:
+                self.logger.debug(f"Deleted item: {item_id}")
+                return True
+            else:
+                self.logger.warning(f"Item not found for deletion: {item_id}")
+                return False
 
         except Exception as e:
             self.logger.error(f"Failed to delete item {item_id}: {e}")
@@ -793,8 +875,8 @@ class DatabaseManager:
 
                 stats = {}
 
-                # Get total item count
-                cursor = await db.execute("SELECT COUNT(*) as count FROM media_items")
+                # The items Jellyfin has now; deleted items kept for their retention period are not counted
+                cursor = await db.execute("SELECT COUNT(*) as count FROM media_items WHERE deleted_at IS NULL")
                 row = await cursor.fetchone()
                 stats['total_items'] = row['count'] if row else 0
 
@@ -802,6 +884,7 @@ class DatabaseManager:
                 cursor = await db.execute("""
                                           SELECT item_type, COUNT(*) as count
                                           FROM media_items
+                                          WHERE deleted_at IS NULL
                                           GROUP BY item_type
                                           ORDER BY count DESC
                                           """)
@@ -824,14 +907,15 @@ class DatabaseManager:
                 cursor = await db.execute("""
                                           SELECT COUNT(*) as count
                                           FROM media_items
-                                          WHERE datetime(timestamp_created) > datetime('now', '-1 day')
+                                          WHERE deleted_at IS NULL
+                                            AND datetime(timestamp_created) > datetime('now', '-1 day')
                                           """)
                 row = await cursor.fetchone()
                 stats['recent_additions'] = row['count'] if row else 0
 
                 # Get sync status information
                 cursor = await db.execute("""
-                                          SELECT last_sync_time, sync_type, timestamp
+                                          SELECT last_sync_time, sync_type, timestamp, last_full_check
                                           FROM sync_status
                                           WHERE id = 1
                                           """)
@@ -840,10 +924,12 @@ class DatabaseManager:
                     stats['last_sync_time'] = row['last_sync_time']
                     stats['sync_type'] = row['sync_type']
                     stats['sync_timestamp'] = row['timestamp']
+                    stats['last_full_check'] = row['last_full_check']
                 else:
                     stats['last_sync_time'] = None
                     stats['sync_type'] = None
                     stats['sync_timestamp'] = None
+                    stats['last_full_check'] = None
 
                 cursor = await db.execute("""
                     SELECT sync_type, started_at, items_total, items_stored, updated_at
@@ -903,33 +989,32 @@ class DatabaseManager:
             self.logger.error(f"Failed to get recent changes: {e}")
             return []
 
-    async def update_last_sync_time(self) -> None:
-        """
-        Update the last sync time in the database.
+    async def record_sync_pass(self, kind: str, started_at: datetime, complete: bool) -> None:
+        """Records a library sync pass of kind 'full' or 'changes' that began at started_at: it ended now. A complete
+        pass also moves the point the next changes pass reads from to started_at, and a complete full pass records
+        started_at as the last full check. An incomplete pass moves neither, so the next pass reads its window
+        again."""
+        ended_at = datetime.now(timezone.utc).isoformat()
+        async with self._connect() as db:
+            await db.execute("""
+                INSERT INTO sync_status (id, last_sync_time, sync_type, timestamp) VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET last_sync_time = excluded.last_sync_time,
+                                              sync_type = excluded.sync_type, timestamp = excluded.timestamp
+            """, (ended_at, kind, ended_at))
+            if complete:
+                await db.execute("UPDATE sync_status SET changes_since = ? WHERE id = 1", (started_at.isoformat(),))
+                if kind == "full":
+                    await db.execute("UPDATE sync_status SET last_full_check = ? WHERE id = 1",
+                                     (started_at.isoformat(),))
+            await db.commit()
 
-        This method records when the last library synchronization occurred
-        for tracking and scheduling purposes.
-
-        Example:
-            ```python
-            # After completing a sync
-            await db_manager.update_last_sync_time()
-            ```
-        """
-        try:
-            async with self._connect() as db:
-                current_time = datetime.now(timezone.utc).isoformat()
-
-                await db.execute("""
-                    INSERT OR REPLACE INTO sync_status (id, last_sync_time, sync_type, timestamp)
-                    VALUES (1, ?, 'library_sync', ?)
-                """, (current_time, current_time))
-
-                await db.commit()
-                self.logger.debug("Updated last sync time")
-
-        except Exception as e:
-            self.logger.warning(f"Failed to update last sync time: {e}")
+    async def sync_marks(self) -> Tuple[Optional[datetime], Optional[datetime]]:
+        """When the last complete pass began, which the next changes pass reads from, and when the last complete
+        full check began; None for one that has not happened."""
+        async with self._connect() as db:
+            row = await (await db.execute(
+                "SELECT changes_since, last_full_check FROM sync_status WHERE id = 1")).fetchone()
+        return tuple(datetime.fromisoformat(value) if value else None for value in (row or (None, None)))
 
     async def record_sync_progress(self, sync_type: str, started_at: datetime, items_total: int,
                                    items_stored: int) -> None:
@@ -955,6 +1040,145 @@ class DatabaseManager:
                 await db.commit()
         except Exception as e:
             self.logger.warning(f"Failed to clear the library sync's progress: {e}")
+
+    async def mark_deleted(self, item_id: str, when: datetime) -> None:
+        """Marks a stored item as gone from Jellyfin since when, unless it is marked already. While another
+        connection holds the write lock, the write is tried again for up to LOCKED_WRITE_LIMIT_SECONDS."""
+        async def write() -> None:
+            async with self._connect() as db:
+                await db.execute("UPDATE media_items SET deleted_at = ? WHERE item_id = ? AND deleted_at IS NULL",
+                                 (when.isoformat(), item_id))
+                await db.commit()
+
+        await self._write_until_unlocked(f"marking {item_id} deleted", write)
+
+    async def restore_item(self, item_id: str) -> bool:
+        """Marks a stored item as present again and drops the announcement of its deletion if one is waiting; True
+        when one was waiting. While another connection holds the write lock, the write is tried again for up to
+        LOCKED_WRITE_LIMIT_SECONDS."""
+        async def write() -> bool:
+            async with self._connect() as db:
+                await db.execute("UPDATE media_items SET deleted_at = NULL WHERE item_id = ?", (item_id,))
+                cursor = await db.execute("DELETE FROM deletion_announcements WHERE item_id = ?", (item_id,))
+                await db.commit()
+                return cursor.rowcount > 0
+
+        return await self._write_until_unlocked(f"restoring {item_id}", write)
+
+    async def unseen_stored_ids(self, seen_ids: Iterable[str], before: datetime) -> List[str]:
+        """The stored items, marked deleted or not, stored before `before` and not among seen_ids: the items a full
+        sync that began at `before` and read seen_ids did not read."""
+        async with self._connect() as db:
+            await db.execute("CREATE TEMP TABLE IF NOT EXISTS seen_items (item_id TEXT PRIMARY KEY)")
+            await db.execute("DELETE FROM seen_items")
+            await db.executemany("INSERT OR IGNORE INTO seen_items (item_id) VALUES (?)",
+                                 [(item_id,) for item_id in seen_ids])
+            cursor = await db.execute("SELECT item_id FROM media_items "
+                                      "WHERE item_id NOT IN (SELECT item_id FROM seen_items) "
+                                      "AND (timestamp_created IS NULL OR timestamp_created < ?)", (before.isoformat(),))
+            return [row[0] for row in await cursor.fetchall()]
+
+    async def reconcile_sync(self, seen_ids: Iterable[str], when: datetime) -> int:
+        """After a sync that started at when and read the whole library: marks every item it saw as present, drops
+        the waiting announcements of their deletions, and marks every other stored item as deleted since when. An
+        item stored after when, as a webhook stores one while the sync runs, is left as it is. Returns how many
+        items it marked deleted."""
+        async with self._connect() as db:
+            await db.execute("CREATE TEMP TABLE IF NOT EXISTS seen_items (item_id TEXT PRIMARY KEY)")
+            await db.execute("DELETE FROM seen_items")
+            await db.executemany("INSERT OR IGNORE INTO seen_items (item_id) VALUES (?)",
+                                 [(item_id,) for item_id in seen_ids])
+            await db.execute("UPDATE media_items SET deleted_at = NULL "
+                             "WHERE deleted_at IS NOT NULL AND item_id IN (SELECT item_id FROM seen_items)")
+            await db.execute("DELETE FROM deletion_announcements WHERE item_id IN (SELECT item_id FROM seen_items)")
+            cursor = await db.execute("UPDATE media_items SET deleted_at = ? "
+                                      "WHERE deleted_at IS NULL AND item_id NOT IN (SELECT item_id FROM seen_items) "
+                                      "AND (timestamp_created IS NULL OR timestamp_created < ?)",
+                                      (when.isoformat(), when.isoformat()))
+            marked = cursor.rowcount
+            await db.commit()
+            return marked
+
+    async def purge_deleted(self, before: datetime) -> int:
+        """Removes the stored items marked deleted before before; returns how many."""
+        async with self._connect() as db:
+            cursor = await db.execute("DELETE FROM media_items WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+                                      (before.isoformat(),))
+            await db.commit()
+            return cursor.rowcount
+
+    async def schedule_deletion_announcement(self, item_id: str, payload: str, when: datetime) -> None:
+        """Keeps a deletion's webhook, as JSON, to announce once the item has stayed gone long enough. While another
+        connection holds the write lock, the write is tried again for up to LOCKED_WRITE_LIMIT_SECONDS."""
+        async def write() -> None:
+            async with self._connect() as db:
+                await db.execute("INSERT OR REPLACE INTO deletion_announcements (item_id, payload, deleted_at) "
+                                 "VALUES (?, ?, ?)", (item_id, payload, when.isoformat()))
+                await db.commit()
+
+        await self._write_until_unlocked(f"keeping the deletion of {item_id} to announce", write)
+
+    async def due_deletion_announcements(self, before: datetime) -> List[Tuple[str, str]]:
+        """(item_id, webhook JSON) of every deletion waiting since before or earlier, oldest first."""
+        async with self._connect() as db:
+            cursor = await db.execute("SELECT item_id, payload FROM deletion_announcements WHERE deleted_at <= ? "
+                                      "ORDER BY deleted_at", (before.isoformat(),))
+            return [(row[0], row[1]) for row in await cursor.fetchall()]
+
+    async def remove_deletion_announcement(self, item_id: str) -> bool:
+        """Drops a deletion's waiting announcement; True when one was waiting. While another connection holds the
+        write lock, the write is tried again for up to LOCKED_WRITE_LIMIT_SECONDS."""
+        async def write() -> bool:
+            async with self._connect() as db:
+                cursor = await db.execute("DELETE FROM deletion_announcements WHERE item_id = ?", (item_id,))
+                await db.commit()
+                return cursor.rowcount > 0
+
+        return await self._write_until_unlocked(f"dropping the waiting announcement of {item_id}", write)
+
+    async def find_deleted_match(self, item: DatabaseItem) -> Optional[str]:
+        """The id of a stored item marked deleted that item is the same as: the same kind, name, series, season,
+        episode and content hash, the most recently deleted first. None when there is none."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT item_id FROM media_items WHERE deleted_at IS NOT NULL AND content_hash = ? AND item_type = ? "
+                "AND name = ? AND series_name IS ? AND season_number IS ? AND episode_number IS ? "
+                "ORDER BY deleted_at DESC LIMIT 1",
+                (item.content_hash, item.item_type, item.name, item.series_name, item.season_number,
+                 item.episode_number))
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def find_slot_match(self, item_type: Optional[str], name: Optional[str], series_name: Optional[str],
+                              season_number: Optional[int], episode_number: Optional[int], year: Optional[int],
+                              exclude_id: str) -> Optional[str]:
+        """The id of a stored item not marked deleted, other than exclude_id, that fills the same slot: the same
+        kind, name, series, season and episode, and the same year when both years are known. The most recently
+        stored first; None when there is none."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT item_id FROM media_items WHERE deleted_at IS NULL AND item_id != ? AND item_type = ? "
+                "AND name = ? AND series_name IS ? AND season_number IS ? AND episode_number IS ? "
+                "AND (year IS NULL OR ? IS NULL OR year = ?) ORDER BY timestamp_created DESC LIMIT 1",
+                (exclude_id, item_type, name, series_name, season_number, episode_number, year, year))
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def find_waiting_deletion(self, item_type: Optional[str], name: Optional[str], series_name: Optional[str],
+                                    season_number: Optional[int], episode_number: Optional[int],
+                                    year: Optional[int]) -> Optional[Tuple[str, str]]:
+        """(item_id, webhook JSON) of a stored item marked deleted whose deletion announcement is still waiting and
+        that fills the same slot: the same kind, name, series, season and episode, and the same year when both years
+        are known. The most recently deleted first; None when there is none."""
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "SELECT m.item_id, d.payload FROM media_items m JOIN deletion_announcements d ON d.item_id = m.item_id "
+                "WHERE m.deleted_at IS NOT NULL AND m.item_type = ? AND m.name = ? AND m.series_name IS ? "
+                "AND m.season_number IS ? AND m.episode_number IS ? AND (m.year IS NULL OR ? IS NULL OR m.year = ?) "
+                "ORDER BY d.deleted_at DESC LIMIT 1",
+                (item_type, name, series_name, season_number, episode_number, year, year))
+            row = await cursor.fetchone()
+            return (row[0], row[1]) if row else None
 
     async def vacuum_database(self) -> bool:
         """
@@ -1065,9 +1289,9 @@ class DatabaseManager:
                     movie_count, series_count, episode_count,
                     music_count, music_album_count, photo_count, book_count,
                     total_size_gb, total_play_count, total_watch_time_minutes,
-                    library_stats, plugin_stats, system_info,
+                    library_stats, plugin_stats,
                     last_error, last_check
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 stats.get('server_name'),
                 stats.get('server_version'),
@@ -1088,7 +1312,6 @@ class DatabaseManager:
                 stats.get('total_watch_time_minutes', 0),
                 json.dumps(stats.get('library_stats', {})),
                 json.dumps(stats.get('plugin_stats', {})),
-                json.dumps(stats.get('system_info', {})),
                 stats.get('last_error'),
                 datetime.now(timezone.utc).isoformat()
             ))
@@ -1119,8 +1342,6 @@ class DatabaseManager:
                     stats['library_stats'] = json.loads(stats['library_stats'])
                 if stats.get('plugin_stats'):
                     stats['plugin_stats'] = json.loads(stats['plugin_stats'])
-                if stats.get('system_info'):
-                    stats['system_info'] = json.loads(stats['system_info'])
                 return stats
             return None
     

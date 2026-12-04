@@ -17,9 +17,10 @@ from jellynouncer.webhook_models import WebhookPayload
 ROOT = Path(__file__).resolve().parent.parent
 GENERAL = "https://discord.com/api/webhooks/1/general"
 MOVIES = "https://discord.com/api/webhooks/2/movies"
-ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL",
-                 "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV", "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY",
-                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "PORT")
+ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "JELLYFIN_PUBLIC_URL",
+                 "DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV",
+                 "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY", "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN",
+                 "MDBLIST_API_KEY", "DATABASE_PATH", "LOG_LEVEL", "PORT")
 
 
 def saved_settings(tmp_path):
@@ -71,6 +72,19 @@ async def test_a_saved_change_reaches_the_next_notification(service, running):
     assert service.discord.get_webhook_url("Movie") == MOVIES
     assert service.change_detector.detect_changes(*a_better_copy()) == []
     assert service.discord.notification_queue is queue
+
+
+async def test_a_changed_public_address_reaches_the_next_notification_and_keeps_the_connection(service, running):
+    connection = service.jellyfin
+    running["jellyfin"]["public_url"] = "https://jellyfin.example.com"
+    save(service, running)
+
+    assert await service.apply_saved_settings()
+
+    variables = service.discord._common_template_variables("new_item", None, None)
+    assert variables["jellyfin_url"] == "https://jellyfin.example.com"
+    assert service.discord.thumbnail_manager.base_url == "http://jellyfin:8096"
+    assert service.jellyfin is connection
 
 
 async def test_an_unchanged_file_is_not_applied_again(service, running):

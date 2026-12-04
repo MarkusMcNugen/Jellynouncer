@@ -14,9 +14,10 @@ from jellynouncer.config_models import HIDDEN, ConfigurationValidator, is_placeh
 ROOT = Path(__file__).resolve().parent.parent
 WEBHOOK = "https://discord.com/api/webhooks/1/stored-token"
 SECRET_VALUES = ("jf-key", "stored-token", "omdb-key", "tvdb-key", "tvdb-pin", "pfx-password")
-ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL",
-                 "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV", "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY",
-                 "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN", "DATABASE_PATH", "LOG_LEVEL", "PORT")
+ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "JELLYFIN_PUBLIC_URL",
+                 "DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL_MOVIES", "DISCORD_WEBHOOK_URL_TV",
+                 "DISCORD_WEBHOOK_URL_MUSIC", "OMDB_API_KEY", "TMDB_API_KEY", "TVDB_API_KEY", "TVDB_SUBSCRIBER_PIN",
+                 "MDBLIST_API_KEY", "DATABASE_PATH", "LOG_LEVEL", "PORT")
 
 
 def stored_config(tmp_path):
@@ -223,6 +224,69 @@ async def test_a_rejected_setting_repeats_no_stored_secret(config_file, tmp_path
     assert "cert_type must be specified when SSL is enabled" in shown
     assert "pfx-password" not in shown
     assert json.loads(config_file.read_text(encoding="utf-8")) == stored
+
+
+async def test_a_save_leaves_a_setting_an_environment_variable_sets_as_the_file_has_it(config_file, tmp_path,
+                                                                                      monkeypatch):
+    stored = stored_config(tmp_path)
+    stored["server"]["log_level"] = "INFO"
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    page = await open_config_page(config_file, stored)
+
+    await web_api.update_full_config(config_data=page, current_user=None)
+
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert (page["server"]["log_level"], saved["server"]["log_level"]) == ("DEBUG", "INFO")
+    assert web_api.web_service.config.server.log_level == "DEBUG"
+
+
+async def test_the_page_learns_which_settings_environment_variables_set(config_file, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setenv("PORT", "not-a-number")
+
+    overrides = (await web_api.get_config_environment(current_user=None))["overrides"]
+
+    assert overrides.get("server.log_level") == "LOG_LEVEL"
+    assert "server.port" not in overrides and "jellyfin.server_url" not in overrides
+
+
+async def test_one_setting_an_environment_variable_sets_is_refused(config_file, tmp_path, monkeypatch):
+    stored = stored_config(tmp_path)
+    config_file.write_text(json.dumps(stored), encoding="utf-8")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
+    with pytest.raises(ValueError, match="LOG_LEVEL environment variable"):
+        await web_api.web_service.update_config("server", "log_level", "WARNING")
+
+    assert json.loads(config_file.read_text(encoding="utf-8")) == stored
+
+
+async def test_a_masked_metadata_key_is_checked_as_the_stored_key(config_file, tmp_path, monkeypatch):
+    checked = []
+
+    async def check(service, api_key, pin):
+        checked.append((service, api_key, pin))
+        return None
+
+    monkeypatch.setattr(web_api, "metadata_key_check", check)
+    page = await open_config_page(config_file, stored_config(tmp_path))
+
+    result = await web_api.test_metadata_service("tvdb", page["metadata_services"]["tvdb"], current_user=None)
+
+    assert result["success"] and checked == [("tvdb", "tvdb-key", "tvdb-pin")]
+
+
+async def test_a_refused_metadata_key_reports_the_services_reason(config_file, tmp_path, monkeypatch):
+    async def refuse(service, api_key, pin):
+        return "Invalid API key!"
+
+    monkeypatch.setattr(web_api, "metadata_key_check", refuse)
+    await open_config_page(config_file, stored_config(tmp_path))
+
+    with pytest.raises(HTTPException) as raised:
+        await web_api.test_metadata_service("omdb", {"api_key": "wrong"}, current_user=None)
+
+    assert (raised.value.status_code, raised.value.detail) == (400, "OMDb refused the key: Invalid API key!")
 
 
 def test_both_placeholder_spellings_are_placeholders_and_other_values_are_not():

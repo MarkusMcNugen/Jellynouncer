@@ -1,9 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { apiService } from '../services/api';
 import { IconSolid } from '../components/FontAwesomeIcon';
 import NotificationModal from '../components/NotificationModal';
+import { EVENT_NAMES, STATUS_NAMES, kindName, notificationName, webhookName } from '../utils/notificationNames';
 import logger from '../services/logger';
+
+const itemsPerPage = 50;
 
 const Notifications = () => {
   logger.info('[Notifications] Component initialization started');
@@ -18,54 +21,53 @@ const Notifications = () => {
   const [selectedNotification, setSelectedNotification] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   
-  const itemsPerPage = 50;
-  
-  const fetchNotifications = async (page = 1) => {
+  // Reads one page of the last 24 hours' notifications; loading starts true for the first read, and
+  // refreshNotifications marks a later one as refreshing
+  const fetchNotifications = useCallback((page) => {
     logger.debug('[Notifications] Fetching notifications', { page, itemsPerPage });
-    
-    try {
-      setRefreshing(true);
-      
-      // API call with pagination parameters
-      const response = await apiService.getNotifications({
-        page,
-        limit: itemsPerPage,
-        hours: 24  // Last 24 hours
+    return apiService
+      .getNotifications({ page, limit: itemsPerPage, hours: 24 })
+      .then(
+        (response) => {
+          logger.info('[Notifications] Data received', {
+            count: response.data?.notifications?.length || 0,
+            total: response.data?.total || 0,
+            page: response.data?.page || 1
+          });
+          setNotifications(response.data?.notifications || []);
+          setTotalCount(response.data?.total || 0);
+          setTotalPages(Math.ceil((response.data?.total || 0) / itemsPerPage));
+          setCurrentPage(page);
+          setError(null);
+        },
+        (err) => {
+          logger.error('[Notifications] Error fetching data', {
+            message: err.message,
+            status: err.response?.status
+          });
+          setError('The notification history could not be loaded.');
+        },
+      )
+      .finally(() => {
+        setLoading(false);
+        setRefreshing(false);
       });
-      
-      logger.info('[Notifications] Data received', {
-        count: response.data?.notifications?.length || 0,
-        total: response.data?.total || 0,
-        page: response.data?.page || 1
-      });
-      
-      setNotifications(response.data?.notifications || []);
-      setTotalCount(response.data?.total || 0);
-      setTotalPages(Math.ceil((response.data?.total || 0) / itemsPerPage));
-      setCurrentPage(page);
-      setError(null);
-      
-    } catch (err) {
-      logger.error('[Notifications] Error fetching data', {
-        message: err.message,
-        status: err.response?.status
-      });
-      setError('Failed to fetch notifications');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  }, []);
+
+  const refreshNotifications = (page) => {
+    setRefreshing(true);
+    return fetchNotifications(page);
   };
-  
+
   useEffect(() => {
     logger.debug('[Notifications] useEffect triggered - initial mount');
-    void fetchNotifications(1);
-  }, []);
-  
+    fetchNotifications(1);
+  }, [fetchNotifications]);
+
   const handlePageChange = (newPage) => {
     if (newPage >= 1 && newPage <= totalPages && newPage !== currentPage) {
       logger.debug('[Notifications] Page change requested', { from: currentPage, to: newPage });
-      fetchNotifications(newPage);
+      refreshNotifications(newPage);
     }
   };
   
@@ -74,11 +76,14 @@ const Notifications = () => {
       case 'movie':
         return 'film';
       case 'series':
-        return 'tv-retro';
+        return 'tv';
+      case 'season':
+        return 'list';
       case 'episode':
         return 'video';
       case 'music':
       case 'audio':
+      case 'musicalbum':
         return 'music';
       default:
         return 'folder';
@@ -121,19 +126,19 @@ const Notifications = () => {
             </Link>
             
             <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">All Notifications</h1>
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Notification history</h1>
               <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                Showing notifications from the last 24 hours ({totalCount} total)
+                {totalCount === 1 ? '1 notification' : `${totalCount} notifications`} in the last 24 hours
               </p>
             </div>
           </div>
           
           <button
-            onClick={() => fetchNotifications(currentPage)}
+            onClick={() => refreshNotifications(currentPage)}
             disabled={refreshing}
             className={`
               inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md
-              text-white bg-purple-600 hover:bg-purple-700 focus:outline-none focus:ring-2 
+              text-white bg-purple-600 hover:bg-purple-700 focus:outline-hidden focus:ring-2 
               focus:ring-offset-2 focus:ring-purple-500 disabled:opacity-50 disabled:cursor-not-allowed
             `}
           >
@@ -149,13 +154,13 @@ const Notifications = () => {
         )}
         
         {/* Notifications List */}
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm">
           <div className="p-6">
             {notifications.length > 0 ? (
               <div className="space-y-4">
-                {notifications.map((notification, index) => (
-                  <div 
-                    key={`${notification.id}-${index}`} 
+                {notifications.map((notification) => (
+                  <div
+                    key={notification.id}
                     className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors cursor-pointer"
                     onClick={() => {
                       logger.debug('[Notifications] Opening modal for notification', notification);
@@ -167,13 +172,13 @@ const Notifications = () => {
                       <div className="flex-1">
                         {/* Header row with icon, title, and badges */}
                         <div className="flex items-start gap-3 mb-2">
-                          <div className="flex-shrink-0 mt-1">
+                          <div className="shrink-0 mt-1">
                             <IconSolid icon={getContentIcon(notification.type)} className="text-purple-600 dark:text-purple-400" size="lg" />
                           </div>
                           <div className="flex-1">
                             <div className="flex items-center gap-2 flex-wrap mb-2">
                               <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
-                                {notification.name || 'Unknown Item'}
+                                {notificationName(notification)}
                               </h4>
                               <span className={`
                                 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium
@@ -182,7 +187,7 @@ const Notifications = () => {
                                   notification.event === 'deleted' ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' :
                                   'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'}
                               `}>
-                                {notification.event || 'unknown'}
+                                {EVENT_NAMES[notification.event] ?? notification.event ?? 'Unknown'}
                               </span>
                               <span className={`
                                 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium
@@ -194,7 +199,7 @@ const Notifications = () => {
                                 <IconSolid icon={notification.status === 'sent' || notification.status === 'success' ? 'circle-check' : 
                                             notification.status === 'failed' ? 'circle-xmark' : 'clock'} 
                                       className="mr-1" size="xs" />
-                                {notification.status || 'pending'}
+                                {STATUS_NAMES[notification.status ?? 'pending'] ?? notification.status}
                               </span>
                             </div>
                             
@@ -210,29 +215,26 @@ const Notifications = () => {
                               {notification.type && (
                                 <div className="flex items-center text-gray-600 dark:text-gray-400">
                                   <IconSolid icon="tag" className="mr-2" size="sm" />
-                                  <span className="capitalize">{notification.type}</span>
+                                  <span>{kindName(notification.type)}</span>
                                 </div>
                               )}
                               
                               {/* Discord Channel */}
                               {notification.discord_webhook && (
                                 <div className="flex items-center text-gray-600 dark:text-gray-400">
-                                  <IconSolid icon="message-dots" className="mr-2" size="sm" />
+                                  <IconSolid icon="message" className="mr-2" size="sm" />
                                   <span className="font-medium">
-                                    {notification.discord_webhook.includes('movies') ? '🎬 Movies' :
-                                     notification.discord_webhook.includes('tv') ? '📺 TV Shows' :
-                                     notification.discord_webhook.includes('music') ? '🎵 Music' :
-                                     '📢 Default'} Channel
+                                    {webhookName(notification.discord_webhook)} webhook
                                   </span>
                                 </div>
                               )}
                               
                               {/* Processing Time */}
-                              {notification.processing_time_ms && (
+                              {notification.processing_time_ms != null && (
                                 <div className="flex items-center text-gray-600 dark:text-gray-400">
                                   <IconSolid icon="bolt" className="mr-2" size="sm" />
                                   <span className={notification.processing_time_ms > 1000 ? 'text-yellow-600 dark:text-yellow-400 font-medium' : ''}>
-                                    {notification.processing_time_ms}ms
+                                    {notification.processing_time_ms} ms
                                   </span>
                                 </div>
                               )}
@@ -250,7 +252,7 @@ const Notifications = () => {
                             {notification.status === 'failed' && notification.error_message && (
                               <div className="mt-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md">
                                 <div className="flex items-start">
-                                  <IconSolid icon="circle-exclamation" className="text-red-500 mr-2 mt-0.5 flex-shrink-0" size="sm" />
+                                  <IconSolid icon="circle-exclamation" className="text-red-500 mr-2 mt-0.5 shrink-0" size="sm" />
                                   <div className="text-sm text-red-700 dark:text-red-300">
                                     <span className="font-medium">Error: </span>
                                     {notification.error_message}
@@ -260,19 +262,17 @@ const Notifications = () => {
                             )}
                             
                             {/* Upgrade Changes */}
-                            {notification.event === 'upgraded' && notification.metadata?.changes && (
+                            {notification.event === 'upgraded' && notification.metadata?.changes?.length > 0 && (
                               <div className="mt-3 p-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-md">
                                 <div className="flex items-start">
-                                  <IconSolid icon="arrow-trend-up" className="text-blue-500 mr-2 mt-0.5 flex-shrink-0" size="sm" />
+                                  <IconSolid icon="arrow-trend-up" className="text-blue-500 mr-2 mt-0.5 shrink-0" size="sm" />
                                   <div className="text-sm text-blue-700 dark:text-blue-300">
-                                    <span className="font-medium">Quality Improvements:</span>
+                                    <span className="font-medium">What changed:</span>
                                     <ul className="mt-1 space-y-0.5">
-                                      {Object.entries(notification.metadata.changes).map(([key, value]) => (
-                                        <li key={key} className="flex items-center">
+                                      {notification.metadata.changes.map((change) => (
+                                        <li key={change.description} className="flex items-center">
                                           <span className="text-blue-600 dark:text-blue-400 mr-2">•</span>
-                                          <span className="capitalize">
-                                            {key.replace(/_/g, ' ')}: <span className="font-medium">{value}</span>
-                                          </span>
+                                          <span>{change.description}</span>
                                         </li>
                                       ))}
                                     </ul>
@@ -290,9 +290,9 @@ const Notifications = () => {
             ) : (
               <div className="text-center py-8">
                 <IconSolid icon="bell-slash" className="mx-auto text-gray-400 dark:text-gray-600 mb-4" size="3x" />
-                <p className="text-gray-500 dark:text-gray-400">No notifications found</p>
+                <p className="text-gray-500 dark:text-gray-400">No notifications yet</p>
                 <p className="text-sm text-gray-400 dark:text-gray-500 mt-2">
-                  There are no notifications from the last 24 hours
+                  Nothing was announced in the last 24 hours.
                 </p>
               </div>
             )}
@@ -303,7 +303,7 @@ const Notifications = () => {
             <div className="border-t border-gray-200 dark:border-gray-700 px-6 py-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm text-gray-700 dark:text-gray-300">
-                  Showing <span className="font-medium">{((currentPage - 1) * itemsPerPage) + 1}</span> to{' '}
+                  <span className="font-medium">{((currentPage - 1) * itemsPerPage) + 1}</span> to{' '}
                   <span className="font-medium">{Math.min(currentPage * itemsPerPage, totalCount)}</span> of{' '}
                   <span className="font-medium">{totalCount}</span> notifications
                 </div>

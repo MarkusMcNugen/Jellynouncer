@@ -53,16 +53,20 @@ setup_application_user() {
         log_debug "Using existing user '${existing_user}' with UID ${puid}" "${component}"
     fi
 
-    # Verify user can access application directory
+    # The user must be able to write the folders the application writes to; /app itself stays the image's
     local test_user
     test_user=$(getent passwd "${puid}" | cut -d: -f1)
 
     if [[ -n "${test_user}" ]]; then
-        # Test write access to app directory
-        if su - "${test_user}" -c "test -w /app" 2>/dev/null; then
-            log_success "User '${test_user}' has proper access to /app directory" "${component}"
+        local -a unwritable=()
+        local dir_path
+        for dir_path in "${CONFIG_DIR}" "${TEMPLATES_DIR}" "${DATA_DIR}" "${LOGS_DIR}"; do
+            run_as_user "${test_user}" test -w "${dir_path}" 2>/dev/null || unwritable+=("${dir_path}")
+        done
+        if (( ${#unwritable[@]} == 0 )); then
+            log_success "User '${test_user}' can write the config, templates, data and logs folders" "${component}"
         else
-            log_warning "User '${test_user}' may not have proper access to /app directory" "${component}"
+            log_warning "User '${test_user}' cannot write ${unwritable[*]}" "${component}"
         fi
 
         # Export the username for use in exec
@@ -108,6 +112,19 @@ exec_as_app_user() {
     fi
 }
 
+# Run a command as a user, with the same tool exec_as_app_user uses, and return its status
+run_as_user() {
+    local user="$1"
+    shift
+    if command -v gosu >/dev/null 2>&1; then
+        gosu "${user}" "$@"
+    elif command -v runuser >/dev/null 2>&1; then
+        runuser -u "${user}" -- "$@"
+    else
+        su "${user}" -c 'exec "$@"' -- bash "$@"
+    fi
+}
+
 #=============================================================================
 # BASH CONFIGURATION AND STRICT MODE
 #=============================================================================
@@ -128,7 +145,7 @@ export LANG=C
 
 # Script metadata
 readonly SCRIPT_NAME="docker-entrypoint.sh"
-SCRIPT_VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' /app/jellynouncer/__init__.py 2>/dev/null || true)"
+SCRIPT_VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*$/\1/p' /app/jellynouncer/__init__.py 2>/dev/null || true)"
 readonly SCRIPT_VERSION="${SCRIPT_VERSION:-unknown}"
 readonly SCRIPT_PID=$$
 
@@ -217,6 +234,11 @@ log_message() {
 
     # Validate inputs
     [[ -n "${message}" ]] || return 1
+
+    # Debug messages are written only with DEBUG=true
+    if [[ "${level^^}" == "DEBUG" && "${DEBUG:-false}" != "true" ]]; then
+        return 0
+    fi
 
     # Get current timestamp with high precision
     local timestamp

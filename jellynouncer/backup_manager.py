@@ -60,6 +60,23 @@ class BackupPaths:
     logs_dir: Path
 
 
+def _metadata(path: Path) -> Dict[str, Any]:
+    """The backup_metadata.json at the top of a backup, a directory or a .tar.gz archive, or {} when it has none.
+    In an archive this code writes it is the first file, so only the start of the archive is read."""
+    try:
+        if path.is_dir():
+            record = path / "backup_metadata.json"
+            return json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+        with tarfile.open(path, "r:gz") as archive:
+            for member in archive:
+                if member.isfile() and member.name.count("/") == 1 and member.name.endswith("/backup_metadata.json"):
+                    return json.loads(archive.extractfile(member).read().decode("utf-8"))
+        return {}
+    except (OSError, tarfile.TarError, ValueError) as e:
+        logger.warning(f"Could not read the description of the backup {path.name}: {e}")
+        return {}
+
+
 def _size(path: Path) -> int:
     """Bytes in a file, or in every file under a directory; 0 when the path does not exist."""
     if path.is_file():
@@ -184,6 +201,7 @@ class BackupManager:
             "created_at": datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(),
             "type": BACKUP_NAME.fullmatch(path.name).group(1),
             "compressed": path.is_file(),
+            "description": _metadata(path).get("description") or "",
         }
 
     async def list_backups(self) -> List[Dict[str, Any]]:

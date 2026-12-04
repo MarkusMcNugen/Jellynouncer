@@ -15,9 +15,9 @@ from jellynouncer.backup_manager import BackupManager, BackupPaths
 from jellynouncer.config_models import BackupConfig
 
 ROOT = Path(__file__).resolve().parent.parent
-ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL",
-                 "DATABASE_PATH", "LOG_LEVEL", "HOST", "PORT", "BACKUP_ENABLED", "BACKUP_DIR", "BACKUP_SCHEDULE",
-                 "BACKUP_TIME", "BACKUP_RETENTION_DAYS", "BACKUP_MAX_COUNT")
+ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "JELLYFIN_PUBLIC_URL",
+                 "DISCORD_WEBHOOK_URL", "DATABASE_PATH", "LOG_LEVEL", "HOST", "PORT", "BACKUP_ENABLED", "BACKUP_DIR",
+                 "BACKUP_SCHEDULE", "BACKUP_TIME", "BACKUP_RETENTION_DAYS", "BACKUP_MAX_COUNT")
 
 
 def write_rows(path, value):
@@ -65,6 +65,16 @@ async def test_a_backup_holds_the_configuration_both_databases_templates_and_ssl
     assert not any(name.startswith("logs") for name in names)
     assert [listed["filename"] for listed in await manager.list_backups()] == [backup["filename"]]
     assert backup["type"] == "manual" and backup["created_at"]
+
+
+@pytest.mark.parametrize("compress", [True, False])
+async def test_the_backup_list_gives_each_backups_kind_and_description(layout, tmp_path, compress):
+    manager = manager_for(layout, tmp_path, compress=compress)
+    await manager.create_backup(kind="pre-upgrade", description="Before the first start of 2.1.0")
+
+    [listed] = await manager.list_backups()
+
+    assert (listed["type"], listed["description"]) == ("pre-upgrade", "Before the first start of 2.1.0")
 
 
 async def test_a_restore_writes_the_backup_over_the_live_files(layout, tmp_path):

@@ -1,0 +1,28 @@
+# The findings of assess.sh's scanners accepted in the image, one a line:
+# the tool, the finding's id, where it may occur and the reason, separated
+# by tabs. Where is a regular expression searched in the finding's address,
+# for semgrep in its path and line, for grype in the package's name and
+# version, and for dockle in its alerts. judge.py fails the assessment on any
+# other finding.
+zap	10055	.*	img-src admits http: and https: so thumbnails load from wherever Jellyfin is, and style-src admits inline styles, which the template editor and the notices add as they run; scripts stay on the page's own origin.
+zap	40014	/api/(logs/recent|backup/list)	JSON answers sent with nosniff; the web interface shows their values as text, which React escapes, and no page writes HTML from them.
+zap	2	/api/(config|logs/recent)	The settings and logs a signed-in account reads name the addresses of Jellyfin and of the clients, all on the install's own network.
+zap	10035	.*	HSTS is off by default, since a certificate browsers do not trust would lock them out for as long as it lasts; ssl.hsts_enabled turns it on.
+zap	10096	/api/(logs/files|templates)	Informational: when each log file and template last changed, which the pages show.
+zap	10015	/api/	Every web API answer sends Cache-Control: no-store, which forbids storing it; the rule also asks for no-cache and must-revalidate beside it.
+zap	10015	^GET https://[^/]+/\s	The page is sent with no-cache, so a browser checks it again on every visit and shows an upgrade's at once; it holds no settings or account details.
+zap	10027	.*	Informational: words such as query and debug in the built JavaScript; no comment holds a secret.
+zap	10109	.*	Informational: the web interface is a single-page application.
+nuclei	tls-version	.*	Informational: the TLS versions offered, 1.2 and 1.3.
+nuclei	ssl-dns-names	.*	Informational: the names the certificate holds.
+nuclei	tech-detect:font-awesome	.*	Informational: the web interface's icons, bundled with it.
+nuclei	openapi	:9000/openapi\.json\s	The web interface's schema lists the routes the wiki's Web API Reference publishes; each route keeps its own sign-in and role checks, and until sign-in is on only local addresses reach it.
+nuclei	http-missing-security-headers:strict-transport-security	.*	HSTS is off by default, since a certificate browsers do not trust would lock them out for as long as it lasts; the webhook service is plain HTTP, where it cannot apply.
+nuclei	http-missing-security-headers:cross-origin-embedder-policy	.*	Left off on purpose: it would stop Jellyfin's thumbnails, which come from another origin, from showing.
+semgrep	dockerfile.security.missing-user.missing-user	/Dockerfile:	The entrypoint starts as root only to make the PUID and PGID user and give it the volumes, then runs every service as that user through gosu; it keeps root only when that user cannot write the volumes, and logs a warning saying so.
+semgrep	dockerfile.security.missing-user-entrypoint.missing-user-entrypoint	/Dockerfile:	The entrypoint starts as root only to make the PUID and PGID user and give it the volumes, then runs every service as that user through gosu; it keeps root only when that user cannot write the volumes, and logs a warning saying so.
+dockle	CIS-DI-0001	.*	The image's last user is root so the entrypoint can make the PUID and PGID user and give it the volumes; every service then runs as that user through gosu.
+nikto	999100	'x-(request-id|ratelimit-limit|ratelimit-remaining|ratelimit-reset)'	The request's id, which its debug log lines carry, and the rate limit's limit, count left and reset time, which tell a client how long to wait.
+nikto	999990	^OPTIONS :9000/\s	Informational: the methods the web interface allows at its root, GET and HEAD.
+nikto	013587	strict-transport-security	HSTS is off by default, since a certificate browsers do not trust would lock them out for as long as it lasts; the webhook service is plain HTTP, where it cannot apply.
+dockle	DKL-DI-0005	apt-get dist-clean	The base image's own layer, which clears apt's lists with apt-get dist-clean; this Dockle reads only rm -rf /var/lib/apt/lists as clearing them, which the image's own layers use.

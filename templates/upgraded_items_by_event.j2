@@ -1,89 +1,54 @@
 {#
-  Upgraded Items By Event Template for Jellynouncer
-  ==================================================
-
-  Groups multiple upgraded items into a single notification.
-  Shows upgrade changes for each item with metadata.
-
-  Optimized for: Multiple upgrades at once
+  Several upgraded items in one message, each with what changed. An episode is headed by its series and number, with
+  its title below; the new quality is shown only when no resolution change already says it. Every item given is
+  shown; when they do not all fit Discord's limits, the notifier sends them over several posts, post_number of
+  post_count.
 #}
 {
   "embeds": [
     {
-      "title": {{ ("⬆️ " ~ (total_items | string) ~ " Items Upgraded") | tojson }},
+      "title": {{ ("⬆️ " ~ (total_items | string) ~ (" upgraded item" if total_items == 1 else " upgraded items") ~
+                   ((" (" ~ post_number ~ " of " ~ post_count ~ ")") if (post_count or 1) > 1 else "")) | tojson }},
 
-      "description": "The following items have been upgraded in Jellyfin:",
+      "description": "Upgraded in Jellyfin:",
 
       "color": {{ color }},
 
       "fields": [
-        {% set field_count = namespace(value=0) %}
-
-        {#
-          Process each upgraded item
-          ---------------------------
-          Show item name and primary change
-        #}
-        {% for item_data in upgraded_items[:20] %}
-          {% if field_count.value > 0 %},{% endif %}
-          {% set field_count.value = field_count.value + 1 %}
+        {# Each item: its name, its first two changes, and its ratings #}
+        {% for item_data in upgraded_items %}
+          {%- set i = item_data.item -%}
+          {%- set item_changes = item_data.changes or [] -%}
+          {#- A namespace, because a value set inside the loop over the changes would not outlast it -#}
+          {%- set acc = namespace(lines=[]) -%}
+          {%- if i.item_type == 'Episode' -%}
+            {%- set heading = (i.series_name or 'Unknown series') ~ " S" ~ ('%02d' | format(i.season_number or 0)) ~ "E" ~ ('%02d' | format(i.episode_number or 0)) -%}
+            {%- set acc.lines = acc.lines + [i.name] -%}
+          {%- else -%}
+            {%- set heading = (i.item_type | kind_name) ~ ": " ~ i.name -%}
+          {%- endif -%}
+          {%- for change in item_changes[:2] -%}
+            {%- set acc.lines = acc.lines + ["🔄" ~ nbsp ~ (change.type | change_name) ~ ": " ~ (change.old_value or 'Unknown') ~ " → **" ~ (change.new_value or 'Unknown') ~ "**"] -%}
+          {%- endfor -%}
+          {%- if item_changes | length > 2 -%}{%- set acc.lines = acc.lines + ["➕" ~ nbsp ~ (item_changes | length - 2) ~ (" more change" if item_changes | length == 3 else " more changes")] -%}{%- endif -%}
+          {%- if i.resolution and not (item_changes | selectattr('type', 'equalto', 'resolution') | list) -%}
+            {%- set acc.lines = acc.lines + ["📐" ~ nbsp ~ "Now: " ~ i.resolution ~ ((nbsp ~ i.video_range) if i.video_range and i.video_range != 'SDR' else "")] -%}
+          {%- endif -%}
+          {%- if i.rating_links -%}{%- set acc.lines = acc.lines + ["⭐" ~ nbsp ~ (i.rating_links | rating_line)] -%}{%- endif %}
+          {% if not loop.first %},{% endif %}
         {
-          "name": "{{ item_data.item.item_type }}: {{ (item_data.item.name[:200] + '...')
-            if item_data.item.name|length > 200 else item_data.item.name }}",
-
-          "value": "
-            {%- if item_data.item.item_type == 'Episode' -%}
-              {{ item_data.item.series_name }} S{{ '%02d'|format(item_data.item.season_number or 0) }}E{{ '%02d'|format(item_data.item.episode_number or 0) }}
-            {%- endif -%}
-
-            {%- if item_data.changes and item_data.changes|length > 0 -%}
-              \n🔄 **Upgrades:**
-              {%- for change in item_data.changes[:2] %}
-                \n• {{ change.old_value or 'Unknown' }} → **{{ change.new_value or 'Unknown' }}**
-              {%- endfor -%}
-              {%- if item_data.changes|length > 2 %} (+{{ item_data.changes|length - 2 }} more){% endif -%}
-            {%- endif -%}
-
-            {%- if item_data.item.video_height -%}
-              \n📐 Now: {{ item_data.item.video_height }}p
-              {%- if item_data.item.video_range and item_data.item.video_range != 'SDR' %} {{ item_data.item.video_range }}{% endif -%}
-            {%- endif -%}
-
-            {#
-              Add primary rating if available
-            #}
-            {%- if item_data.item.omdb and item_data.item.omdb.imdb_rating and item_data.item.omdb.imdb_rating != 'N/A' -%}
-              \n⭐ IMDb: {{ item_data.item.omdb.imdb_rating }}
-            {%- elif item_data.item.tmdb and item_data.item.tmdb.rating_display -%}
-              \n⭐ TMDb: {{ item_data.item.tmdb.rating_display }}/10
-            {%- elif item_data.item.tvdb and item_data.item.tvdb.rating -%}
-              \n⭐ TVDb: {{ item_data.item.tvdb.rating }}
-            {%- endif %}",
-
+          "name": {{ heading | truncate(256, True, '...') | tojson }},
+          "value": {{ ((acc.lines | join("\n")) or "Upgraded in the library") | tojson }},
           "inline": true
         }
         {% endfor %}
-
-        {% if upgraded_items|length > 20 %}
-          {% if field_count.value > 0 %},{% endif %}
-        {
-          "name": "➕ Additional Upgrades",
-          "value": "And {{ upgraded_items|length - 20 }} more items upgraded...",
-          "inline": false
-        }
-        {% endif %}
       ],
 
       "footer": {
-        "text": "Jellyfin
-          {%- if upgraded_items[0].item.server_name %} • {{ upgraded_items[0].item.server_name }}{% endif %}
-          {%- set has_omdb = upgraded_items | selectattr('item.omdb') | list | length > 0 -%}
-          {%- set has_tvdb = upgraded_items | selectattr('item.tvdb') | list | length > 0 -%}
-          {%- set has_tmdb = upgraded_items | selectattr('item.tmdb') | list | length > 0 -%}
-          {%- if has_omdb %} • IMDb via OMDb{% endif -%}
-          {%- if has_tvdb %} • TheTVDB{% endif -%}
-          {%- if has_tmdb %} • TMDb{% endif %}",
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "text": {{ ((upgraded_items[0].item.server_name or "Jellyfin") ~
+          credits()
+        ) | tojson }},
+        "icon_url": {{ server_icon_url | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

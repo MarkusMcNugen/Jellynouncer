@@ -1,106 +1,89 @@
 {#
-  Server Status Template for Jellynouncer
-  ========================================
-
-  Server online, offline, degraded and recovered notifications with health details.
-
-  Variables:
-  - is_online: Boolean for server connectivity
-  - jellyfin_url: Server URL
-  - jellyfin_icon_url: Jellyfin icon for the thumbnail and footer
-  - timestamp: ISO timestamp
-  - server_info: Optional server details (when online)
-  - health_data: Optional health check data
-  - downtime_duration: Optional time server was down
-  - error_details, error_type: Optional error information (when offline)
-  - queue_status: Optional notification queue counts
+  The message posted when Jellyfin goes offline, is degraded or comes back, with health details. Variables: is_online
+  (true or false), jellyfin_url, server_icon_url (the server's own icon, for the picture and footer while it is
+  online) and jellyfin_icon_url (Jellyfin's, while it is offline), timestamp (ISO 8601, which Discord
+  shows in each reader's own time), server_info (when online), health_data, downtime_duration (how long the server
+  was down), error_details (when offline: why, in plain words, with the address tried, such as "Connection refused at
+  jellyfin:8096") and error_type (the error's class name), next_check (when offline: the Unix time of the next
+  connection check), server_name (the server's name, the last one it gave while it is offline), queue_status (counts
+  of notifications waiting). Each of the time, the error and the status is said once; every label has a value after
+  its colon, and each status line starts with its mark.
 #}
 {%- set degraded = is_online and health_data and health_data.status == 'degraded' -%}
 {%- set fields = [] -%}
 
 {%- if not is_online -%}
-  {%- set title = "🔴 Jellyfin Server Offline" -%}
+  {%- set title = "🔴 Jellyfin server offline" -%}
   {%- set color = 16711680 -%}
-  {%- set description_lines = ["⚠️ **Unable to connect to Jellyfin server.**", "", "🔍 **Status**: Connection lost"] -%}
+  {%- set description_lines = ["⚠️ **Jellynouncer cannot reach the Jellyfin server.**", ""] -%}
   {%- if error_details -%}{%- set description_lines = description_lines + ["❌ **Error**: " ~ error_details] -%}{%- endif -%}
-  {%- set description_lines = description_lines + ["⏰ **Next check**: in 5 minutes", "📱 **Notifications**: resume when the server is reachable again"] -%}
+  {%- if next_check -%}{%- set description_lines = description_lines + ["⏰ **Next check**: <t:" ~ next_check ~ ":t>"] -%}{%- endif -%}
+  {%- set description_lines = description_lines + ["⏸️ **Notifications**: Paused"] -%}
 {%- elif degraded -%}
-  {%- set title = "🟡 Jellyfin Server Degraded" -%}
+  {%- set title = "🟡 Jellyfin server has problems" -%}
   {%- set color = 16776960 -%}
-  {%- set description_lines = ["⚠️ **Jellyfin server is experiencing issues but remains partially operational.**", "",
-                               "🔍 **Issue Details**: Some components may not be functioning correctly",
-                               "📊 **Overall Status**: Degraded Performance",
-                               "🔄 **Notifications**: May be delayed or incomplete"] -%}
+  {%- set description_lines = ["⚠️ **Jellyfin is running, but some parts are not working.**", "",
+                               "⚠️ **Notifications**: Late or missing"] -%}
 {%- elif downtime_duration -%}
-  {%- set title = "🟢 Jellyfin Server Online" -%}
+  {%- set title = "🟢 Jellyfin server online" -%}
   {%- set color = 65280 -%}
-  {%- set description_lines = ["🎉 **Jellyfin server connection has been restored!**", "",
-                               "⏱️ **Downtime Duration**: " ~ downtime_duration,
-                               "📊 **Service Status**: All systems operational",
-                               "📺 **Media Access**: Fully available"] -%}
+  {%- set description_lines = ["🎉 **Jellyfin is reachable again.**", "",
+                               "⏱️ **Down for**: " ~ downtime_duration,
+                               "✅ **Status**: Healthy",
+                               "✅ **Media**: Available"] -%}
 {%- else -%}
-  {%- set title = "🟢 Jellyfin Server Online" -%}
+  {%- set title = "🟢 Jellyfin server online" -%}
   {%- set color = 65280 -%}
-  {%- set description_lines = ["✅ **Jellyfin server is operating normally.**", "",
-                               "📊 **Service Status**: All systems operational",
-                               "🔄 **Notifications**: Active and processing",
-                               "📺 **Media Access**: Available"] -%}
+  {%- set description_lines = ["✅ **Jellyfin is working normally.**", "",
+                               "✅ **Status**: Healthy",
+                               "✅ **Notifications**: Sending",
+                               "✅ **Media**: Available"] -%}
 {%- endif -%}
 
-{#- Server connection details -#}
-{%- set details = ["**URL**: " ~ jellyfin_url, "**Status**: " ~ ("⚠️ Degraded" if degraded else "✅ Connected" if is_online else "❌ Disconnected")] -%}
-{%- if server_info and server_info.ServerName -%}{%- set details = details + ["**Server**: " ~ server_info.ServerName] -%}{%- endif -%}
-{%- if server_info and server_info.Version -%}{%- set details = details + ["**Version**: " ~ server_info.Version] -%}{%- endif -%}
-{%- set fields = fields + [{"name": "🌐 Server Details", "value": details | join("\n"), "inline": true}] -%}
-
-{#- Timestamp -#}
-{%- set time_lines = [(timestamp[:19] | replace('T', ' ')) ~ " UTC"] -%}
-{%- if downtime_duration -%}{%- set time_lines = time_lines + ["**Downtime**: " ~ downtime_duration] -%}{%- endif -%}
-{%- set fields = fields + [{"name": "🕐 Timestamp", "value": time_lines | join("\n"), "inline": true}] -%}
+{#- The server that answers: its address, name and version, the full width so the address stays on one line -#}
+{%- if is_online -%}
+  {%- set details = ["**URL**: " ~ jellyfin_url] -%}
+  {%- if server_info and server_info.ServerName -%}{%- set details = details + ["**Server**: " ~ server_info.ServerName] -%}{%- endif -%}
+  {%- if server_info and server_info.Version -%}{%- set details = details + ["**Version**: " ~ server_info.Version] -%}{%- endif -%}
+  {%- set fields = fields + [{"name": "🌐 Server", "value": details | join("\n"), "inline": false}] -%}
+{%- endif -%}
 
 {#- Component status (when online) -#}
 {%- if is_online and health_data and health_data.components -%}
   {%- set c = health_data.components -%}
   {%- set parts = [] -%}
   {%- if c.jellyfin -%}
-    {%- set parts = parts + ["**Jellyfin**: " ~ ("✅ Healthy" if c.jellyfin.status == 'healthy' else "⚠️ Degraded" if c.jellyfin.status == 'degraded' else "❌ Unhealthy")] -%}
+    {%- set parts = parts + ["✅ **Jellyfin**: Healthy" if c.jellyfin.status == 'healthy' else "⚠️ **Jellyfin**: Problems" if c.jellyfin.status == 'degraded' else "❌ **Jellyfin**: Not working"] -%}
   {%- endif -%}
   {%- if c.database -%}
-    {%- set parts = parts + ["**Database**: " ~ ("✅ Healthy" if c.database.status == 'healthy' else "❌ Issues") ~ ((" (" ~ c.database.total_items ~ " items)") if c.database.total_items else "")] -%}
+    {%- set parts = parts + [("✅ **Database**: Healthy" if c.database.status == 'healthy' else "❌ **Database**: Problems") ~ ((" (" ~ "{:,}".format(c.database.total_items | int) ~ " items)") if c.database.total_items else "")] -%}
   {%- endif -%}
   {%- if c.discord -%}
-    {%- set parts = parts + ["**Discord**: " ~ (("✅ " ~ c.discord.webhooks_configured ~ " webhooks") if c.discord.webhooks_configured else "❌ No webhooks")] -%}
+    {%- set parts = parts + [("✅ **Discord**: " ~ c.discord.enabled_webhooks ~ (" webhook" if c.discord.enabled_webhooks == 1 else " webhooks")) if c.discord.enabled_webhooks else "❌ **Discord**: No webhooks"] -%}
   {%- endif -%}
   {%- if c.metadata_services -%}
-    {%- set parts = parts + ["**Metadata**: " ~ ("✅ Enabled" if c.metadata_services.enabled else "⚠️ Disabled")] -%}
+    {%- set parts = parts + ["✅ **Metadata**: On" if c.metadata_services.enabled else "⚠️ **Metadata**: Off"] -%}
   {%- endif -%}
-  {%- if parts -%}{%- set fields = fields + [{"name": "📊 Component Status", "value": parts | join("\n"), "inline": false}] -%}{%- endif -%}
+  {%- if parts -%}{%- set fields = fields + [{"name": "📊 Parts", "value": parts | join("\n"), "inline": false}] -%}{%- endif -%}
 {%- endif -%}
 
 {#- Service metrics (when online) -#}
 {%- if is_online and health_data and health_data.service_status -%}
   {%- set s = health_data.service_status -%}
   {%- set parts = [] -%}
-  {%- if s.uptime_seconds -%}{%- set parts = parts + ["**Uptime**: " ~ ((s.uptime_seconds / 3600) | round(1)) ~ " hours"] -%}{%- endif -%}
-  {%- if s.initial_sync_complete is defined -%}{%- set parts = parts + ["**Initial Sync**: " ~ ("✅ Complete" if s.initial_sync_complete else "⏳ In Progress")] -%}{%- endif -%}
-  {%- if s.sync_in_progress is defined -%}{%- set parts = parts + ["**Background Sync**: " ~ ("🔄 Running" if s.sync_in_progress else "⏸️ Idle")] -%}{%- endif -%}
-  {%- if parts -%}{%- set fields = fields + [{"name": "📈 Service Metrics", "value": parts | join("\n"), "inline": true}] -%}{%- endif -%}
+  {%- if s.uptime_seconds -%}{%- set parts = parts + ["🕐 **Uptime**: " ~ ((s.uptime_seconds / 3600) | round(1)) ~ " hours"] -%}{%- endif -%}
+  {%- if s.initial_sync_complete is defined -%}{%- set parts = parts + ["✅ **First library sync**: Done" if s.initial_sync_complete else "⏳ **First library sync**: Running"] -%}{%- endif -%}
+  {%- if s.sync_in_progress is defined -%}{%- set parts = parts + ["🔄 **Library sync**: Running" if s.sync_in_progress else "⏸️ **Library sync**: Waiting"] -%}{%- endif -%}
+  {%- if parts -%}{%- set fields = fields + [{"name": "📈 Service", "value": parts | join("\n"), "inline": true}] -%}{%- endif -%}
 {%- endif -%}
 
-{#- Notification queue counts -#}
-{%- if queue_status -%}
+{#- Notifications waiting out a Discord rate limit, when there are any -#}
+{%- if queue_status and queue_status.total -%}
   {%- set parts = [] -%}
-  {%- if queue_status.new_items is defined -%}{%- set parts = parts + ["**New Items**: " ~ queue_status.new_items ~ " queued"] -%}{%- endif -%}
-  {%- if queue_status.upgraded_items is defined -%}{%- set parts = parts + ["**Upgrades**: " ~ queue_status.upgraded_items ~ " queued"] -%}{%- endif -%}
-  {%- if queue_status.total is defined -%}{%- set parts = parts + ["**Total Pending**: " ~ queue_status.total] -%}{%- endif -%}
-  {%- if parts -%}{%- set fields = fields + [{"name": "📬 Notification Queues", "value": parts | join("\n"), "inline": true}] -%}{%- endif -%}
-{%- endif -%}
-
-{#- Error details (when offline) -#}
-{%- if not is_online and error_details -%}
-  {%- set fields = fields + [{"name": "❌ Error Information", "value": ["**Type**: " ~ (error_type or 'Connection Error'),
-                                                                        "**Details**: " ~ (((error_details[:500] ~ '...') if error_details | length > 500 else error_details)),
-                                                                        "**Time**: " ~ (timestamp[:19] | replace('T', ' '))] | join("\n"), "inline": false}] -%}
+  {%- if queue_status.new_items -%}{%- set parts = parts + ["🆕 **New items**: " ~ queue_status.new_items] -%}{%- endif -%}
+  {%- if queue_status.upgraded_items -%}{%- set parts = parts + ["⬆️ **Upgrades**: " ~ queue_status.upgraded_items] -%}{%- endif -%}
+  {%- set parts = parts + ["📬 **All waiting**: " ~ queue_status.total] -%}
+  {%- set fields = fields + [{"name": "📬 Waiting to be sent", "value": parts | join("\n"), "inline": true}] -%}
 {%- endif %}
 {
   "embeds": [
@@ -120,15 +103,12 @@
       ],
 
       "thumbnail": {
-        "url": {{ jellyfin_icon_url | tojson }}
+        "url": {{ (server_icon_url if is_online else jellyfin_icon_url) | tojson }}
       },
 
       "footer": {
-        "text": {{ ("Jellynouncer • Monitoring Service" ~
-          ((" • " ~ server_info.ServerName) if server_info and server_info.ServerName else "") ~
-          (" • Metadata Enabled" if is_online and health_data and health_data.components and health_data.components.metadata_services and health_data.components.metadata_services.enabled else "")
-        ) | tojson }},
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "text": {{ (server_name or (server_info.ServerName if server_info else None) or "Jellyfin") | tojson }},
+        "icon_url": {{ (server_icon_url if is_online else jellyfin_icon_url) | tojson }}
       },
 
       "timestamp": {{ timestamp | tojson }}

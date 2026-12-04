@@ -2,9 +2,11 @@ import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, MusicalNoteIcon, ClockIcon } from '@heroicons/react/24/outline'
 import useItemMetadata from '../../hooks/useItemMetadata'
+import NotificationFooter from './NotificationFooter'
+import { countOf } from '../../utils/notificationNames'
 
 export default function MusicModal({ isOpen, onClose, notification }) {
-  const { metadata, loading, error } = useItemMetadata(isOpen, notification, notification?.item_type?.toLowerCase())
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, notification?.type?.toLowerCase())
 
   const formatRuntime = (ticks) => {
     if (!ticks) return null
@@ -14,7 +16,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
     return `${minutes}:${String(secs).padStart(2, '0')}`
   }
 
-  const isAlbum = metadata?.type === 'musicalbum' || notification?.item_type?.toLowerCase() === 'musicalbum'
+  const isAlbum = metadata?.type === 'musicalbum' || notification?.type?.toLowerCase() === 'musicalbum'
 
   return (
     <Transition appear show={isOpen} as={Fragment}>
@@ -28,7 +30,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black bg-opacity-75" />
+          <div className="fixed inset-0 bg-black/75" />
         </Transition.Child>
 
         <div className="fixed inset-0 overflow-y-auto">
@@ -44,7 +46,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
             >
               <Dialog.Panel className="w-full max-w-3xl transform overflow-hidden rounded-2xl bg-white dark:bg-gray-800 shadow-xl transition-all">
                 {/* Header */}
-                <div className="relative h-48 bg-gradient-to-br from-green-500 to-teal-600">
+                <div className="relative h-48 bg-linear-to-br from-green-500 to-teal-600">
                   {metadata?.backdrop_url && !metadata.deleted && (
                     <img 
                       src={metadata.backdrop_url} 
@@ -52,7 +54,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                       className="absolute inset-0 w-full h-full object-cover opacity-50"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                  <div className="absolute inset-0 bg-linear-to-t from-black/80 via-black/40 to-transparent" />
                   
                   {/* Close button */}
                   <button
@@ -64,7 +66,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
 
                   {/* Title overlay */}
                   <div className="absolute bottom-0 left-0 right-0 p-6">
-                    <div className="flex items-start gap-4">
+                    <div className="flex items-end gap-4">
                       {metadata?.thumbnail_url && !metadata.deleted ? (
                         <img 
                           src={metadata.thumbnail_url} 
@@ -77,7 +79,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                         </div>
                       )}
                       <div className="flex-1 text-white">
-                        <h2 className="text-2xl font-bold mb-1">{metadata?.name || notification?.item_name}</h2>
+                        <h2 className="text-2xl font-bold mb-1">{metadata?.name || notification?.name}</h2>
                         {(metadata?.artists || metadata?.album_artist) && (
                           <p className="text-lg opacity-90">
                             {metadata.artists?.join(', ') || metadata.album_artist}
@@ -90,14 +92,14 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                           {metadata?.year && (
                             <span>{metadata.year}</span>
                           )}
-                          {metadata?.runtime_ticks && (
+                          {metadata?.runtime_ticks > 0 && (
                             <span className="flex items-center gap-1">
                               <ClockIcon className="h-4 w-4" />
                               {formatRuntime(metadata.runtime_ticks)}
                             </span>
                           )}
-                          {isAlbum && metadata?.track_count && (
-                            <span>{metadata.track_count} tracks</span>
+                          {isAlbum && metadata?.track_count > 0 && (
+                            <span>{countOf(metadata.track_count, 'track')}</span>
                           )}
                         </div>
                       </div>
@@ -110,11 +112,11 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                   {loading ? (
                     <div className="text-center py-8">
                       <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-green-500"></div>
-                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading metadata...</p>
+                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading the details from Jellyfin...</p>
                     </div>
                   ) : error ? (
                     <div className="text-center py-8">
-                      <p className="text-red-500">Failed to load additional metadata</p>
+                      <p className="text-red-500">The details could not be loaded from Jellyfin.</p>
                       <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{error}</p>
                     </div>
                   ) : metadata?.deleted ? (
@@ -131,8 +133,8 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                               <div>
                                 <p className="text-gray-500 dark:text-gray-400">Track</p>
                                 <p className="font-medium text-gray-900 dark:text-white">
-                                  {metadata?.track_number ? `#${metadata.track_number}` : '-'}
-                                  {metadata?.disc_number > 1 && ` (Disc ${metadata.disc_number})`}
+                                  {metadata?.track_number ?? '-'}
+                                  {metadata?.disc_number > 1 && ` (disc ${metadata.disc_number})`}
                                 </p>
                               </div>
                               <div>
@@ -144,8 +146,8 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                           {isAlbum && (
                             <>
                               <div>
-                                <p className="text-gray-500 dark:text-gray-400">Album Artist</p>
-                                <p className="font-medium text-gray-900 dark:text-white">{metadata?.album_artist || 'Various Artists'}</p>
+                                <p className="text-gray-500 dark:text-gray-400">Album artist</p>
+                                <p className="font-medium text-gray-900 dark:text-white">{metadata?.album_artist || 'Unknown'}</p>
                               </div>
                               <div>
                                 <p className="text-gray-500 dark:text-gray-400">Tracks</p>
@@ -161,8 +163,8 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                         <div>
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Genres</h3>
                           <div className="flex flex-wrap gap-2">
-                            {metadata.genres.map((genre, idx) => (
-                              <span key={idx} className="px-3 py-1 bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 rounded-full text-sm">
+                            {metadata.genres.map((genre) => (
+                              <span key={genre} className="px-3 py-1 bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 rounded-full text-sm">
                                 {genre}
                               </span>
                             ))}
@@ -173,10 +175,10 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                       {/* Technical Details */}
                       {metadata?.audio_codec && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Audio Details</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Sound</h3>
                           <div className="grid grid-cols-2 gap-4 text-sm">
                             <div>
-                              <span className="text-gray-500 dark:text-gray-400">Codec:</span>
+                              <span className="text-gray-500 dark:text-gray-400">Audio:</span>
                               <span className="ml-2 text-gray-900 dark:text-white font-medium">{metadata.audio_codec.toUpperCase()}</span>
                             </div>
                             {metadata?.audio_channels && (
@@ -187,7 +189,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                             )}
                             {metadata?.container && (
                               <div>
-                                <span className="text-gray-500 dark:text-gray-400">Format:</span>
+                                <span className="text-gray-500 dark:text-gray-400">File type:</span>
                                 <span className="ml-2 text-gray-900 dark:text-white font-medium">{metadata.container.toUpperCase()}</span>
                               </div>
                             )}
@@ -197,28 +199,7 @@ export default function MusicModal({ isOpen, onClose, notification }) {
                     </div>
                   )}
 
-                  {/* Notification Info */}
-                  <div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-700">
-                    <div className="flex items-center justify-between text-sm">
-                      <div className="text-gray-500 dark:text-gray-400">
-                        <span>Event: </span>
-                        <span className={`font-medium ${
-                          notification?.event_type === 'new' ? 'text-green-600 dark:text-green-400' :
-                          notification?.event_type === 'upgraded' ? 'text-blue-600 dark:text-blue-400' :
-                          notification?.event_type === 'deleted' ? 'text-red-600 dark:text-red-400' :
-                          'text-gray-600 dark:text-gray-400'
-                        }`}>
-                          {notification?.event_type === 'new' ? (isAlbum ? 'New Album Added' : 'New Track Added') :
-                           notification?.event_type === 'upgraded' ? 'Quality Upgraded' :
-                           notification?.event_type === 'deleted' ? (isAlbum ? 'Album Removed' : 'Track Removed') :
-                           notification?.event_type}
-                        </span>
-                      </div>
-                      <div className="text-gray-500 dark:text-gray-400">
-                        {new Date(notification?.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
+                  <NotificationFooter notification={notification} />
                 </div>
               </Dialog.Panel>
             </Transition.Child>

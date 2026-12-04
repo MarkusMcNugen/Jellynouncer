@@ -30,7 +30,7 @@ from cryptography.x509.oid import NameOID
 from .config_models import AppConfig
 from .utils import get_logger
 
-logger = get_logger("ssl_manager")
+logger = get_logger("jellynouncer.ssl")
 
 # TLS 1.2 cipher suites the web interface offers; TLS 1.3 uses OpenSSL's suites
 TLS12_CIPHERS = "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:DHE+CHACHA20:!aNULL:!MD5:!DSS"

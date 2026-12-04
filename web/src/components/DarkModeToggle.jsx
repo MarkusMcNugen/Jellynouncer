@@ -1,93 +1,61 @@
 import { useState, useEffect } from 'react';
 import { Icon } from './FontAwesomeIcon';
 
+// The theme choices in the order the button steps through them
+const THEMES = ['system', 'light', 'dark'];
+
+const LABELS = {
+  system: 'Theme: same as your system',
+  light: 'Theme: light',
+  dark: 'Theme: dark',
+};
+
+const ICONS = {
+  system: 'circle-half-stroke',
+  light: 'sun',
+  dark: 'moon',
+};
+
+const COLORS = {
+  system: 'text-blue-500 hover:text-blue-400',
+  light: 'text-yellow-500 hover:text-yellow-400',
+  dark: 'text-purple-400 hover:text-purple-300',
+};
+
+// The saved choice, or "system" when none is saved or the saved one is unknown
+function savedTheme() {
+  const saved = localStorage.getItem('theme');
+  return THEMES.includes(saved) ? saved : 'system';
+}
+
 const DarkModeToggle = () => {
-  const [theme, setTheme] = useState(() => {
-    // Check localStorage first
-    const saved = localStorage.getItem('theme');
-    if (saved) return saved;
-    
-    // Then check system preference
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-    
-    return 'light';
-  });
+  const [theme, setTheme] = useState(savedTheme);
 
   useEffect(() => {
-    // Apply theme to document
-    const root = document.documentElement;
-    
-    // Simple logic - if theme is 'dark', add dark class, otherwise remove it
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      console.log('[DarkModeToggle] Applied dark mode');
-    } else {
-      root.classList.remove('dark');
-      console.log('[DarkModeToggle] Applied light mode');
-    }
-    
-    // Save to localStorage
     localStorage.setItem('theme', theme);
-    console.log('[DarkModeToggle] Theme saved:', theme);
+    const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = theme === 'dark' || (theme === 'system' && systemDark.matches);
+      document.documentElement.classList.toggle('dark', dark);
+    };
+    apply();
+    if (theme !== 'system') {
+      return undefined;
+    }
+    systemDark.addEventListener('change', apply);
+    return () => systemDark.removeEventListener('change', apply);
   }, [theme]);
 
-  const toggleTheme = () => {
-    setTheme(prevTheme => {
-      // Only toggle between light and dark for explicit control
-      // Remove 'auto' to prevent browser preference override
-      const themes = ['light', 'dark'];
-      const currentIndex = themes.indexOf(prevTheme === 'auto' ? 'light' : prevTheme);
-      const nextIndex = (currentIndex + 1) % themes.length;
-      return themes[nextIndex];
-    });
-  };
-
-  const getThemeIcon = () => {
-    switch (theme) {
-      case 'dark':
-        return 'moon';
-      case 'light':
-        return 'sun';
-      case 'auto':
-        return 'circle-half-stroke';  // FA7 icon for auto/adjust
-      default:
-        return 'circle-half-stroke';
-    }
-  };
-
-  const getThemeColor = () => {
-    switch (theme) {
-      case 'dark':
-        return 'text-purple-400 hover:text-purple-300';
-      case 'light':
-        return 'text-yellow-500 hover:text-yellow-400';
-      case 'auto':
-        return 'text-blue-500 hover:text-blue-400';
-      default:
-        return 'text-gray-500 hover:text-gray-400';
-    }
-  };
-
-  // Debug: log theme changes
-  useEffect(() => {
-    console.log('[DarkModeToggle] Current theme:', theme);
-    const root = document.documentElement;
-    console.log('[DarkModeToggle] Document classes:', root.className);
-  }, [theme]);
+  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
 
   return (
     <button
-      onClick={toggleTheme}
-      className={`p-2 rounded-lg transition-colors ${getThemeColor()}`}
-      title={`Theme: ${theme} (click to toggle)`}
-      aria-label="Toggle dark mode"
+      onClick={() => setTheme(next)}
+      className={`p-2 rounded-lg transition-colors ${COLORS[theme]}`}
+      title={`${LABELS[theme]}. Click for ${next === 'system' ? 'the system setting' : next}.`}
+      aria-label={LABELS[theme]}
     >
-      <Icon 
-        icon={getThemeIcon()} 
-        className="w-5 h-5"
-      />
+      <Icon icon={ICONS[theme]} className="w-5 h-5" />
     </button>
   );
 };

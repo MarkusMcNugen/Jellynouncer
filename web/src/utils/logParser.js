@@ -201,6 +201,22 @@ export function filterLogs(logs, filters = {}) {
 }
 
 /**
+ * Give each entry a key made of its text and how many entries with the same text come before it, so a list keyed by
+ * it keeps its rows when newer lines arrive, and a line that repeats still gets a key of its own
+ *
+ * @param {array} logs - Array of parsed log objects, oldest first
+ * @returns {array} The same entries, each with a key
+ */
+export function withContentKeys(logs) {
+  const seen = new Map();
+  return logs.map((log) => {
+    const occurrence = (seen.get(log.raw) || 0) + 1;
+    seen.set(log.raw, occurrence);
+    return { ...log, key: `${occurrence}:${log.raw}` };
+  });
+}
+
+/**
  * Get statistics from parsed logs
  * 
  * @param {array} logs - Array of parsed log objects
@@ -233,6 +249,7 @@ export function getLogStatistics(logs) {
       stats.errorCount++;
       if (stats.recentErrors.length < 10) {
         stats.recentErrors.push({
+          key: log.key,
           timestamp: log.timestamp,
           component: log.component,
           message: log.message.substring(0, 100)
@@ -278,7 +295,7 @@ export function formatLogForDisplay(log, options = {}) {
       text: log.level,
       color: log.levelStyle.color,
       bgColor: log.levelStyle.bgColor,
-      className: `px-2 py-0.5 rounded text-xs font-bold`
+      className: `px-2 py-0.5 rounded-sm text-xs font-bold`
     },
     component: showComponent ? {
       text: log.component,

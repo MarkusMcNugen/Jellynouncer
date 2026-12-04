@@ -1,6 +1,6 @@
 # Font Awesome Icons
 
-This project uses **Font Awesome Free 7.0.0** for all icons throughout the web interface.
+This project uses **Font Awesome Free 7** for all icons throughout the web interface.
 
 ## Features
 
@@ -11,18 +11,10 @@ Font Awesome Free 7 provides:
 - **Brands** style (company/social media logos) - Full set
 - Improved performance and smaller file sizes
 - Full open-source license (no authentication required)
-- Included directly in the repository
 
 ## Location
 
-Font Awesome 7 files are located at:
-```
-web/src/assets/fontawesome/
-├── css/           # Stylesheets
-│   └── all.min.css   # Main CSS file
-├── webfonts/      # Font files
-└── svgs/          # Individual SVG icons (optional)
-```
+Font Awesome comes from the npm package `@fortawesome/fontawesome-free`, whose `css/all.min.css` `src/main.jsx` imports; Vite bundles the stylesheet and its webfonts with the page, beside the Inter and JetBrains Mono fonts from `@fontsource`, so no page loads anything from another site.
 
 ## Usage
 

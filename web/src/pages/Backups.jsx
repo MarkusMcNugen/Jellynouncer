@@ -1,666 +1,400 @@
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useAuthStore } from '../stores/authStore'
+import { useState, useEffect, useCallback } from 'react'
 import withLifecycleLogging from '../utils/withLifecycleLogging'
 import { apiService, errorMessage } from '../services/api'
-
-// The message an alert shows for a failed request: the server's explanation when there is one
-const failure = (error) => (error.response ? errorMessage(error.response.data) : error.message)
 import logger from '../services/logger'
+import { useAuthStore } from '../stores/authStore'
+import { CheckboxField, NumberField, SelectField, fieldClasses } from '../components/ConfigFields'
+
+// The message for a failed request: the server's explanation when there is one
+const failure = (error) => (error.response ? errorMessage(error.response.data) : error.message)
+
+const KINDS = {
+  manual: 'Made from this page',
+  auto: 'Scheduled',
+  'pre-upgrade': 'Before an upgrade',
+  'pre-restore': 'Before a restore',
+  test: 'Test',
+}
+
+const COMPONENTS = [
+  ['config', 'backup_config', 'Settings (config.json)'],
+  ['database', 'backup_database', 'Databases'],
+  ['templates', 'backup_templates', 'Message templates'],
+  ['ssl', 'backup_ssl', 'HTTPS certificates'],
+  ['logs', 'backup_logs', 'Log files'],
+]
+
+const SCHEDULES = [
+  ['disabled', 'Never'],
+  ['hourly', 'Every hour'],
+  ['daily', 'Every day'],
+  ['weekly', 'Every week'],
+]
+
+const panel = 'rounded-lg border border-gray-200 bg-white p-6 shadow-xs dark:border-gray-700 dark:bg-gray-800'
+const heading = 'text-lg font-semibold text-gray-900 dark:text-white'
+const muted = 'text-sm text-gray-600 dark:text-gray-400'
+const primaryButton = 'rounded-md bg-purple-600 px-4 py-2 text-sm font-medium text-white hover:bg-purple-700 disabled:opacity-50'
+const secondaryButton =
+  'rounded-md border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 ' +
+  'dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600'
 
 function Backups() {
-  const navigate = useNavigate()
-  const { isAuthenticated, authEnabled } = useAuthStore()
-  
   const [loading, setLoading] = useState(true)
+  // A view-only account sees the backups and their settings but cannot make, restore, delete or change them
+  const canChange = useAuthStore((state) => state.canChange)
   const [saving, setSaving] = useState(false)
   const [backupStatus, setBackupStatus] = useState(null)
   const [backupList, setBackupList] = useState([])
   const [config, setConfig] = useState({})
+  const [overrides, setOverrides] = useState({})
   const [selectedBackup, setSelectedBackup] = useState(null)
   const [restoreComponents, setRestoreComponents] = useState({
     config: true,
     database: true,
     templates: true,
     ssl: false,
-    logs: false
+    logs: false,
   })
   const [activeTab, setActiveTab] = useState('status')
   const [createDescription, setCreateDescription] = useState('')
-  
-  // Check authentication
-  useEffect(() => {
-    if (authEnabled && !isAuthenticated) {
-      logger.warn('User not authenticated, redirecting to login')
-      navigate('/login')
-    }
-  }, [authEnabled, isAuthenticated, navigate])
-  
-  // Load backup status and list
+  const [message, setMessage] = useState(null)
+
+  // Reads the backup status, the list and the environment's overrides; loading starts true for the first read, and
+  // refreshBackupData sets it for a later one
+  const fetchBackupData = useCallback(
+    () =>
+      Promise.all([
+        apiService.get('/backup/status', { quiet: true }),
+        apiService.get('/backup/list', { quiet: true }),
+        apiService.getConfigEnvironment(),
+      ])
+        .then(
+          ([statusResponse, listResponse, environmentResponse]) => {
+            setBackupStatus(statusResponse.data)
+            setConfig(statusResponse.data.config || {})
+            setBackupList(listResponse.data.backups || [])
+            setOverrides(environmentResponse.data?.overrides || {})
+          },
+          (error) => {
+            logger.error('Failed to fetch backup data:', error)
+            setMessage({ tone: 'error', text: `The backups could not be loaded: ${failure(error)}` })
+          },
+        )
+        .finally(() => setLoading(false)),
+    [],
+  )
+
+  const refreshBackupData = () => {
+    setLoading(true)
+    return fetchBackupData()
+  }
+
   useEffect(() => {
     fetchBackupData()
-  }, [])
-  
-  const fetchBackupData = async () => {
-    try {
-      setLoading(true)
-      logger.debug('Fetching backup data')
-      
-      // Fetch backup status
-      const statusResponse = await apiService.get('/backup/status', { quiet: true })
-      logger.debug('Backup status response:', statusResponse.data)
-      setBackupStatus(statusResponse.data)
-      setConfig(statusResponse.data.config || {})
-      
-      // Fetch backup list
-      const listResponse = await apiService.get('/backup/list', { quiet: true })
-      logger.debug('Backup list response:', listResponse.data)
-      setBackupList(listResponse.data.backups || [])
-    } catch (error) {
-      logger.error('Failed to fetch backup data:', error)
-    } finally {
-      setLoading(false)
-    }
-  }
-  
+  }, [fetchBackupData])
+
+  const report = (tone, text) => setMessage({ tone, text })
+
   const handleConfigChange = (field, value) => {
-    setConfig(prev => ({
-      ...prev,
-      [field]: value
-    }))
+    setConfig((previous) => ({ ...previous, [field]: value }))
   }
-  
+
   const saveConfig = async () => {
     try {
       setSaving(true)
-      logger.debug('Saving backup configuration:', config)
-      
       await apiService.put('/backup/config', config, { quiet: true })
-      logger.info('Backup configuration saved successfully')
-      
-      // Refresh status
-      await fetchBackupData()
+      report('success', 'Backup settings saved.')
+      await refreshBackupData()
     } catch (error) {
       logger.error('Failed to save backup configuration:', error)
-      alert('Failed to save configuration: ' + failure(error))
+      report('error', `The backup settings were not saved: ${failure(error)}`)
     } finally {
       setSaving(false)
     }
   }
-  
+
   const createBackup = async () => {
     try {
       setSaving(true)
-      logger.debug('Creating manual backup')
-      
       const formData = new FormData()
-      formData.append('description', createDescription || 'Manual backup')
-      
+      formData.append('description', createDescription.trim() || 'Made from the Backups page')
       const response = await apiService.post('/backup/create', formData, {
         quiet: true,
         headers: { 'Content-Type': 'multipart/form-data' },
       })
-      logger.info('Backup created successfully:', response.data)
-      
-      alert('Backup created successfully: ' + response.data.backup.filename)
+      report('success', `Backup made: ${response.data.backup.filename}`)
       setCreateDescription('')
-      
-      // Refresh list
-      await fetchBackupData()
+      await refreshBackupData()
     } catch (error) {
       logger.error('Failed to create backup:', error)
-      alert('Failed to create backup: ' + failure(error))
+      report('error', `The backup was not made: ${failure(error)}`)
     } finally {
       setSaving(false)
     }
   }
-  
+
   const restoreBackup = async () => {
     if (!selectedBackup) {
-      alert('Please select a backup to restore')
+      report('error', 'Choose a backup to restore.')
       return
     }
-    
-    if (!confirm(`Are you sure you want to restore from ${selectedBackup}? This will overwrite current data.`)) {
+    if (!confirm(`Restore ${selectedBackup}? The parts you chose are replaced with the backup's copies.`)) {
       return
     }
-    
     try {
       setSaving(true)
-      logger.debug('Restoring backup:', selectedBackup)
-      
-      const components = Object.keys(restoreComponents).filter(key => restoreComponents[key])
-      const response = await apiService.post(`/backup/restore/${selectedBackup}`, null, {
-        quiet: true,
-        params: { components }
-      })
-      
-      logger.info('Backup restored successfully:', response.data)
-      alert('Backup restored successfully. You may need to restart the application for changes to take effect.')
-      
-      // Refresh data
-      await fetchBackupData()
+      const components = Object.keys(restoreComponents).filter((key) => restoreComponents[key])
+      await apiService.post(`/backup/restore/${selectedBackup}`, null, { quiet: true, params: { components } })
+      report('success', 'Backup restored. Restart Jellynouncer so it uses the restored settings and data.')
+      await refreshBackupData()
     } catch (error) {
       logger.error('Failed to restore backup:', error)
-      alert('Failed to restore backup: ' + failure(error))
+      report('error', `The backup was not restored: ${failure(error)}`)
     } finally {
       setSaving(false)
     }
   }
-  
+
   const deleteBackup = async (backupName) => {
-    if (!confirm(`Are you sure you want to delete ${backupName}?`)) {
+    if (!confirm(`Delete ${backupName}? This cannot be undone.`)) {
       return
     }
-    
     try {
-      logger.debug('Deleting backup:', backupName)
-      
       await apiService.delete(`/backup/${backupName}`, { quiet: true })
-      logger.info('Backup deleted successfully')
-      
-      // Refresh list
-      await fetchBackupData()
+      report('success', `Deleted ${backupName}.`)
+      await refreshBackupData()
     } catch (error) {
       logger.error('Failed to delete backup:', error)
-      alert('Failed to delete backup: ' + failure(error))
+      report('error', `The backup was not deleted: ${failure(error)}`)
     }
   }
-  
+
   const testBackupSystem = async () => {
     try {
       setSaving(true)
-      logger.debug('Testing backup system')
-      
-      const response = await apiService.post('/backup/test', null, { quiet: true })
-      logger.info('Backup system test completed:', response.data)
-      
-      alert('Backup system test completed successfully!')
+      await apiService.post('/backup/test', null, { quiet: true })
+      report('success', 'Backups work: a test backup of the settings was written and removed.')
     } catch (error) {
       logger.error('Backup system test failed:', error)
-      alert('Backup system test failed: ' + failure(error))
+      report('error', `The test backup failed: ${failure(error)}`)
     } finally {
       setSaving(false)
     }
   }
-  
+
   const formatBytes = (bytes) => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const sizes = ['Bytes', 'KB', 'MB', 'GB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+    if (!bytes) return '0 bytes'
+    const units = ['bytes', 'KB', 'MB', 'GB']
+    const power = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+    return `${parseFloat((bytes / Math.pow(1024, power)).toFixed(2))} ${units[power]}`
   }
-  
-  const formatDate = (dateString) => {
-    if (!dateString) return 'N/A'
-    return new Date(dateString).toLocaleString()
-  }
-  
+
+  const formatDate = (dateString) => (dateString ? new Date(dateString).toLocaleString() : 'Not scheduled')
+
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="text-lg">Loading backup system...</div>
+      <div className="flex h-64 items-center justify-center">
+        <div className="h-12 w-12 animate-spin rounded-full border-b-2 border-purple-600"></div>
       </div>
     )
   }
-  
+
+  const tabs = [
+    ['status', 'Status'],
+    ['backups', `Backups (${backupList.length})`],
+    ['settings', 'Settings'],
+    ['restore', 'Restore'],
+  ]
+
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-6">Backup Management</h1>
-      
-      {/* Tab Navigation */}
-      <div className="border-b border-gray-700 mb-6">
-        <nav className="-mb-px flex space-x-8">
+    <div className="space-y-4">
+      <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Backups</h1>
+
+      <nav className="flex gap-6 border-b border-gray-200 dark:border-gray-700">
+        {tabs.map(([id, label]) => (
           <button
-            onClick={() => setActiveTab('status')}
-            className={`py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'status'
-                ? 'border-blue-500 text-blue-500'
-                : 'border-transparent text-gray-400 hover:text-gray-300'
+            key={id}
+            onClick={() => setActiveTab(id)}
+            className={`-mb-px border-b-2 px-1 py-2 text-sm font-medium ${
+              activeTab === id
+                ? 'border-purple-500 text-purple-600 dark:text-purple-400'
+                : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
             }`}
           >
-            Status
+            {label}
           </button>
-          <button
-            onClick={() => setActiveTab('backups')}
-            className={`py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'backups'
-                ? 'border-blue-500 text-blue-500'
-                : 'border-transparent text-gray-400 hover:text-gray-300'
-            }`}
-          >
-            Backups ({backupList.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('settings')}
-            className={`py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'settings'
-                ? 'border-blue-500 text-blue-500'
-                : 'border-transparent text-gray-400 hover:text-gray-300'
-            }`}
-          >
-            Settings
-          </button>
-          <button
-            onClick={() => setActiveTab('restore')}
-            className={`py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'restore'
-                ? 'border-blue-500 text-blue-500'
-                : 'border-transparent text-gray-400 hover:text-gray-300'
-            }`}
-          >
-            Restore
-          </button>
-        </nav>
-      </div>
-      
-      {/* Status Tab */}
+        ))}
+      </nav>
+
+      {message && (
+        <div
+          className={`rounded-md border p-3 text-sm ${
+            message.tone === 'error'
+              ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300'
+              : 'border-green-200 bg-green-50 text-green-800 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300'
+          }`}
+        >
+          {message.text}
+        </div>
+      )}
+
       {activeTab === 'status' && (
-        <div className="space-y-6">
-          <div className="bg-gray-800 rounded-lg p-6">
-            <h2 className="text-xl font-semibold mb-4">System Status</h2>
-            
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <p className="text-gray-400">Backup System</p>
-                <p className="text-lg font-medium">
-                  {backupStatus?.enabled ? (
-                    <span className="text-green-500">Enabled</span>
-                  ) : (
-                    <span className="text-red-500">Disabled</span>
-                  )}
-                </p>
+        <div className={panel}>
+          <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ['Scheduled backups', backupStatus?.enabled ? 'On' : 'Off'],
+              ['How often', SCHEDULES.find(([value]) => value === config.schedule)?.[1] || 'Not set'],
+              ['Next backup', backupStatus?.next_backup ? formatDate(backupStatus.next_backup) : 'Not scheduled'],
+              ['Data a backup copies', `${backupStatus?.estimated_size_mb || 0} MB`],
+              ['Backups kept', backupList.length],
+              ['Most backups kept', config.max_backups || 10],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <dt className={muted}>{label}</dt>
+                <dd className="text-lg font-medium text-gray-900 dark:text-white">{value}</dd>
               </div>
-              
-              <div>
-                <p className="text-gray-400">Schedule</p>
-                <p className="text-lg font-medium capitalize">
-                  {config.schedule || 'Not configured'}
-                </p>
-              </div>
-              
-              <div>
-                <p className="text-gray-400">Next Backup</p>
-                <p className="text-lg font-medium">
-                  {backupStatus?.next_backup ? formatDate(backupStatus.next_backup) : 'N/A'}
-                </p>
-              </div>
-              
-              <div>
-                <p className="text-gray-400">Estimated Size</p>
-                <p className="text-lg font-medium">
-                  {backupStatus?.estimated_size_mb || 0} MB
-                </p>
-              </div>
-              
-              <div>
-                <p className="text-gray-400">Total Backups</p>
-                <p className="text-lg font-medium">
-                  {backupList.length}
-                </p>
-              </div>
-              
-              <div>
-                <p className="text-gray-400">Max Backups</p>
-                <p className="text-lg font-medium">
-                  {config.max_backups || 10}
-                </p>
-              </div>
-            </div>
-            
-            <div className="mt-6 flex space-x-4">
-              <button
-                onClick={createBackup}
-                disabled={saving}
-                className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
-              >
-                Create Backup Now
-              </button>
-              
-              <button
-                onClick={testBackupSystem}
-                disabled={saving}
-                className="px-4 py-2 bg-gray-600 text-white rounded hover:bg-gray-700 disabled:opacity-50"
-              >
-                Test System
-              </button>
-            </div>
-            
-            {/* Create Backup Description */}
-            <div className="mt-4">
-              <input
-                type="text"
-                value={createDescription}
-                onChange={(e) => setCreateDescription(e.target.value)}
-                placeholder="Backup description (optional)"
-                className="w-full px-3 py-2 bg-gray-700 rounded"
-              />
+            ))}
+          </dl>
+          <div className="mt-6 space-y-3">
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300" htmlFor="backup-description">
+              Description for a new backup (optional)
+            </label>
+            <input
+              id="backup-description"
+              type="text"
+              value={createDescription}
+              onChange={(e) => setCreateDescription(e.target.value)}
+              placeholder="For example: before changing the templates"
+              className={fieldClasses}
+            />
+            <div className="flex gap-3">
+              <button onClick={createBackup} disabled={saving || !canChange} className={primaryButton}>Make a backup now</button>
+              <button onClick={testBackupSystem} disabled={saving || !canChange} className={secondaryButton}>Check that backups work</button>
             </div>
           </div>
         </div>
       )}
-      
-      {/* Backups Tab */}
+
       {activeTab === 'backups' && (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {backupList.length === 0 ? (
-            <div className="bg-gray-800 rounded-lg p-6 text-center">
-              <p className="text-gray-400">No backups found</p>
-            </div>
+            <div className={`${panel} text-center`}><p className={muted}>No backups yet.</p></div>
           ) : (
             backupList.map((backup) => (
-              <div key={backup.filename} className="bg-gray-800 rounded-lg p-4">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <h3 className="font-semibold">{backup.filename}</h3>
-                    <p className="text-sm text-gray-400 mt-1">
-                      Created: {formatDate(backup.created_at)}
-                    </p>
-                    <p className="text-sm text-gray-400">
-                      Size: {formatBytes(backup.size)}
-                    </p>
-                    {backup.description && (
-                      <p className="text-sm text-gray-400">
-                        Description: {backup.description}
-                      </p>
-                    )}
-                    <p className="text-sm text-gray-400">
-                      Type: {backup.backup_type || 'manual'}
-                    </p>
-                  </div>
-                  
-                  <div className="flex space-x-2">
-                    <button
-                      onClick={() => {
-                        setSelectedBackup(backup.filename)
-                        setActiveTab('restore')
-                      }}
-                      className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700"
-                    >
-                      Restore
-                    </button>
-                    
-                    <button
-                      onClick={() => deleteBackup(backup.filename)}
-                      className="px-3 py-1 bg-red-600 text-white rounded text-sm hover:bg-red-700"
-                    >
-                      Delete
-                    </button>
-                  </div>
+              <div key={backup.filename} className={`${panel} flex items-start justify-between gap-4`}>
+                <div className="min-w-0">
+                  <h2 className="break-all font-semibold text-gray-900 dark:text-white">{backup.filename}</h2>
+                  {backup.description && <p className="mt-1 text-sm text-gray-800 dark:text-gray-200">{backup.description}</p>}
+                  <p className={`mt-1 ${muted}`}>
+                    {KINDS[backup.type] || backup.type} · {formatDate(backup.created_at)} · {formatBytes(backup.size)}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    onClick={() => {
+                      setSelectedBackup(backup.filename)
+                      setActiveTab('restore')
+                    }}
+                    disabled={!canChange}
+                    className={secondaryButton}
+                  >
+                    Restore
+                  </button>
+                  <button
+                    onClick={() => deleteBackup(backup.filename)}
+                    disabled={!canChange}
+                    className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    Delete
+                  </button>
                 </div>
               </div>
             ))
           )}
         </div>
       )}
-      
-      {/* Settings Tab */}
+
       {activeTab === 'settings' && (
-        <div className="space-y-6">
-          <div className="bg-gray-800 rounded-lg p-6">
-            <h2 className="text-xl font-semibold mb-4">Backup Settings</h2>
-            
-            <div className="space-y-4">
+        <div className={`${panel} space-y-4`}>
+          <CheckboxField label="Make backups on a schedule" checked={config.enabled}
+            onChange={(value) => handleConfigChange('enabled', value)} variable={overrides['backup.enabled']} />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <SelectField label="How often" value={config.schedule} options={SCHEDULES}
+              onChange={(value) => handleConfigChange('schedule', value)} variable={overrides['backup.schedule']} />
+            {config.schedule === 'daily' && (
               <div>
-                <label className="flex items-center space-x-2">
-                  <input
-                    type="checkbox"
-                    checked={config.enabled}
-                    onChange={(e) => handleConfigChange('enabled', e.target.checked)}
-                    className="rounded"
-                  />
-                  <span>Enable automatic backups</span>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300" htmlFor="backup-time">
+                  Time of day
                 </label>
+                <input id="backup-time" type="time" value={config.backup_time || ''} className={fieldClasses}
+                  disabled={Boolean(overrides['backup.backup_time'])}
+                  onChange={(e) => handleConfigChange('backup_time', e.target.value)} />
               </div>
-              
-              <div>
-                <label className="block text-sm font-medium mb-1">Schedule</label>
-                <select
-                  value={config.schedule}
-                  onChange={(e) => handleConfigChange('schedule', e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-700 rounded"
-                >
-                  <option value="disabled">Disabled</option>
-                  <option value="hourly">Hourly</option>
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                </select>
-              </div>
-              
-              {config.schedule === 'daily' && (
-                <div>
-                  <label className="block text-sm font-medium mb-1">Backup Time</label>
-                  <input
-                    type="time"
-                    value={config.backup_time}
-                    onChange={(e) => handleConfigChange('backup_time', e.target.value)}
-                    className="w-full px-3 py-2 bg-gray-700 rounded"
-                  />
-                </div>
-              )}
-              
-              <div>
-                <label className="block text-sm font-medium mb-1">Retention Days</label>
-                <input
-                  type="number"
-                  value={config.retention_days}
-                  onChange={(e) => handleConfigChange('retention_days', parseInt(e.target.value))}
-                  min="1"
-                  className="w-full px-3 py-2 bg-gray-700 rounded"
-                />
-              </div>
-              
-              <div>
-                <label className="block text-sm font-medium mb-1">Max Backups</label>
-                <input
-                  type="number"
-                  value={config.max_backups}
-                  onChange={(e) => handleConfigChange('max_backups', parseInt(e.target.value))}
-                  min="1"
-                  className="w-full px-3 py-2 bg-gray-700 rounded"
-                />
-              </div>
-              
-              <div>
-                <label className="flex items-center space-x-2">
-                  <input
-                    type="checkbox"
-                    checked={config.compress}
-                    onChange={(e) => handleConfigChange('compress', e.target.checked)}
-                    className="rounded"
-                  />
-                  <span>Compress backups</span>
-                </label>
-              </div>
-              
-              <div className="border-t border-gray-700 pt-4">
-                <h3 className="font-medium mb-2">Components to Backup</h3>
-                
-                <div className="space-y-2">
-                  <label className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      checked={config.backup_config}
-                      onChange={(e) => handleConfigChange('backup_config', e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Configuration files</span>
-                  </label>
-                  
-                  <label className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      checked={config.backup_database}
-                      onChange={(e) => handleConfigChange('backup_database', e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Database</span>
-                  </label>
-                  
-                  <label className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      checked={config.backup_templates}
-                      onChange={(e) => handleConfigChange('backup_templates', e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Notification templates</span>
-                  </label>
-                  
-                  <label className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      checked={config.backup_ssl}
-                      onChange={(e) => handleConfigChange('backup_ssl', e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>SSL certificates</span>
-                  </label>
-                  
-                  <label className="flex items-center space-x-2">
-                    <input
-                      type="checkbox"
-                      checked={config.backup_logs}
-                      onChange={(e) => handleConfigChange('backup_logs', e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Log files</span>
-                  </label>
-                </div>
-              </div>
-              
-              <div className="flex justify-end">
-                <button
-                  onClick={saveConfig}
-                  disabled={saving}
-                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
-                >
-                  {saving ? 'Saving...' : 'Save Settings'}
-                </button>
-              </div>
+            )}
+            <NumberField label="Delete backups older than (days)" min={1} value={config.retention_days}
+              onChange={(value) => handleConfigChange('retention_days', value)}
+              variable={overrides['backup.retention_days']} />
+            <NumberField label="Keep at most (backups)" min={1} value={config.max_backups}
+              onChange={(value) => handleConfigChange('max_backups', value)} variable={overrides['backup.max_backups']} />
+          </div>
+          <p className={muted}>The three newest backups are always kept, whatever their age.</p>
+          <CheckboxField label="Compress backups" checked={config.compress}
+            onChange={(value) => handleConfigChange('compress', value)} variable={overrides['backup.compress']} />
+          <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+            <h2 className={`${heading} mb-2 text-base`}>What a backup includes</h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {COMPONENTS.map(([, setting, label]) => (
+                <CheckboxField key={setting} label={label} checked={config[setting]}
+                  onChange={(value) => handleConfigChange(setting, value)} variable={overrides[`backup.${setting}`]} />
+              ))}
             </div>
+          </div>
+          <div className="flex justify-end">
+            <button onClick={saveConfig} disabled={saving || !canChange} className={primaryButton}>
+              {saving ? 'Saving' : 'Save backup settings'}
+            </button>
           </div>
         </div>
       )}
-      
-      {/* Restore Tab */}
+
       {activeTab === 'restore' && (
-        <div className="space-y-6">
-          <div className="bg-gray-800 rounded-lg p-6">
-            <h2 className="text-xl font-semibold mb-4">Restore from Backup</h2>
-            
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium mb-1">Select Backup</label>
-                <select
-                  value={selectedBackup || ''}
-                  onChange={(e) => setSelectedBackup(e.target.value)}
-                  className="w-full px-3 py-2 bg-gray-700 rounded"
-                >
-                  <option value="">Choose a backup...</option>
-                  {backupList.map((backup) => (
-                    <option key={backup.filename} value={backup.filename}>
-                      {backup.filename} ({formatBytes(backup.size)}) - {formatDate(backup.created_at)}
-                    </option>
+        <div className={`${panel} space-y-4`}>
+          <SelectField
+            label="Backup to restore"
+            value={selectedBackup || ''}
+            onChange={(value) => setSelectedBackup(value || null)}
+            options={[['', 'Choose a backup'], ...backupList.map((backup) => [
+              backup.filename,
+              `${formatDate(backup.created_at)}, ${KINDS[backup.type] || backup.type}, ${formatBytes(backup.size)}`,
+            ])]}
+          />
+          {selectedBackup && (
+            <>
+              <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+                <h2 className={`${heading} mb-2 text-base`}>What to restore</h2>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {COMPONENTS.map(([component, , label]) => (
+                    <CheckboxField key={component} label={label} checked={restoreComponents[component]}
+                      onChange={(value) => setRestoreComponents((previous) => ({ ...previous, [component]: value }))} />
                   ))}
-                </select>
+                </div>
               </div>
-              
-              {selectedBackup && (
-                <>
-                  <div className="border-t border-gray-700 pt-4">
-                    <h3 className="font-medium mb-2">Components to Restore</h3>
-                    
-                    <div className="space-y-2">
-                      <label className="flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={restoreComponents.config}
-                          onChange={(e) => setRestoreComponents(prev => ({
-                            ...prev,
-                            config: e.target.checked
-                          }))}
-                          className="rounded"
-                        />
-                        <span>Configuration files</span>
-                      </label>
-                      
-                      <label className="flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={restoreComponents.database}
-                          onChange={(e) => setRestoreComponents(prev => ({
-                            ...prev,
-                            database: e.target.checked
-                          }))}
-                          className="rounded"
-                        />
-                        <span>Database</span>
-                      </label>
-                      
-                      <label className="flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={restoreComponents.templates}
-                          onChange={(e) => setRestoreComponents(prev => ({
-                            ...prev,
-                            templates: e.target.checked
-                          }))}
-                          className="rounded"
-                        />
-                        <span>Notification templates</span>
-                      </label>
-                      
-                      <label className="flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={restoreComponents.ssl}
-                          onChange={(e) => setRestoreComponents(prev => ({
-                            ...prev,
-                            ssl: e.target.checked
-                          }))}
-                          className="rounded"
-                        />
-                        <span>SSL certificates</span>
-                      </label>
-                      
-                      <label className="flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={restoreComponents.logs}
-                          onChange={(e) => setRestoreComponents(prev => ({
-                            ...prev,
-                            logs: e.target.checked
-                          }))}
-                          className="rounded"
-                        />
-                        <span>Log files</span>
-                      </label>
-                    </div>
-                  </div>
-                  
-                  <div className="bg-yellow-800 bg-opacity-50 rounded-lg p-4">
-                    <p className="text-yellow-300 font-medium">⚠️ Warning</p>
-                    <p className="text-sm mt-1">
-                      Restoring will overwrite current data with the selected backup. 
-                      A pre-restore backup will be created automatically before the restore operation.
-                    </p>
-                  </div>
-                  
-                  <div className="flex justify-end">
-                    <button
-                      onClick={restoreBackup}
-                      disabled={saving}
-                      className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
-                    >
-                      {saving ? 'Restoring...' : 'Restore Backup'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                The parts you choose are replaced with the backup&apos;s copies. A backup of how things are now is made
+                first, so a restore can be undone.
+              </div>
+              <div className="flex justify-end">
+                <button
+                  onClick={restoreBackup}
+                  disabled={saving || !canChange}
+                  className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {saving ? 'Restoring' : 'Restore this backup'}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -19,17 +19,102 @@ License: MIT
 """
 
 import asyncio
+import socket
 import time
 import ssl
 from datetime import datetime, timezone
 import logging
-from typing import Dict, Any, Optional, List, Callable, Union, Tuple, AsyncGenerator
+from typing import Dict, Any, Optional, List, Callable, Union, Tuple, AsyncGenerator, Sequence
 
 from jellyfin_apiclient_python import JellyfinClient
 
 from .config_models import JellyfinConfig
 from .media_models import MediaItem
+from .plain_text import plain_text
 from .utils import get_logger
+
+
+def connection_failure_reason(error: BaseException) -> str:
+    """Why a connection to Jellyfin failed, in plain words. Clients wrap the operating system's error (requests'
+    ConnectionError around urllib3's errors around a ConnectionRefusedError, for one), so the innermost cause that is
+    a system error names it; an error with none inside gives the first line of its own message, without the address
+    it asked for."""
+    chain: List[BaseException] = []
+    cause: Optional[BaseException] = error
+    while cause is not None and all(cause is not seen for seen in chain):
+        chain.append(cause)
+        cause = cause.__cause__ or cause.__context__
+    for cause in reversed(chain):
+        if isinstance(cause, socket.gaierror):
+            return "The server's name could not be looked up"
+        if isinstance(cause, (TimeoutError, asyncio.TimeoutError)):
+            return "No answer in time"
+        if isinstance(cause, ConnectionRefusedError):
+            return "Connection refused"
+        if isinstance(cause, ssl.SSLError):
+            return "The secure connection failed"
+        if isinstance(cause, OSError) and cause.strerror:
+            return cause.strerror
+    lines = str(chain[-1]).strip().splitlines() or [type(chain[-1]).__name__]
+    return lines[0].split(" for url")[0][:200]
+
+
+# Every field Jellyfin's item lists can return: the ItemFields of Jellyfin 10.11, then names earlier versions use.
+# Jellyfin leaves out a name it does not know, so each server returns every field it has.
+ALL_ITEM_FIELDS = ",".join((
+    "AirTime", "CanDelete", "CanDownload", "ChannelInfo", "Chapters", "Trickplay", "ChildCount",
+    "CumulativeRunTimeTicks", "CustomRating", "DateCreated", "DateLastMediaAdded", "DisplayPreferencesId", "Etag",
+    "ExternalUrls", "Genres", "ItemCounts", "MediaSourceCount", "MediaSources", "OriginalTitle", "Overview",
+    "ParentId", "Path", "People", "PlayAccess", "ProductionLocations", "ProviderIds", "PrimaryImageAspectRatio",
+    "RecursiveItemCount", "Settings", "SeriesStudio", "SortName", "SpecialEpisodeNumbers", "Studios", "Taglines",
+    "Tags", "RemoteTrailers", "MediaStreams", "SeasonUserData", "DateLastRefreshed", "DateLastSaved", "RefreshState",
+    "ChannelImage", "EnableMediaSourceDisplay", "Width", "Height", "ExtraIds", "LocalTrailerCount", "IsHD",
+    "SpecialFeatureCount",
+    "HomePageUrl", "ScreenshotImageTags", "SeriesPrimaryImage", "ServiceName", "ThemeSongIds", "ThemeVideoIds",
+    "ExternalEtag", "PresentationUniqueKey", "InheritedParentalRatingValue", "ExternalSeriesData",
+    "SeriesPresentationUniqueKey",
+))
+
+# The kinds of item the library sync covers: a full pass reads the library listing of these kinds, and the items a
+# pass missed are looked for in the same listing.
+LIBRARY_KINDS = "Movie,Series,Season,Episode,Audio,MusicAlbum,Book,AudioBook,MusicVideo,Photo"
+
+
+def common_fields(item_data: Dict[str, Any]) -> Dict[str, Any]:
+    """The MediaItem fields that hold, under lowercase names, the fields of a whole Jellyfin item that posts commonly
+    use; a field the item does not have is left out, so it keeps its default."""
+    def names(key: str) -> List[str]:
+        return [entry["Name"] for entry in item_data.get(key) or [] if isinstance(entry, dict) and entry.get("Name")]
+
+    values = {
+        "original_title": item_data.get("OriginalTitle"),
+        "original_language": item_data.get("OriginalLanguage"),
+        "sort_name": item_data.get("SortName"),
+        "community_rating": item_data.get("CommunityRating"),
+        "critic_rating": item_data.get("CriticRating"),
+        "custom_rating": item_data.get("CustomRating"),
+        "taglines": item_data.get("Taglines"),
+        "production_locations": item_data.get("ProductionLocations"),
+        "external_urls": item_data.get("ExternalUrls"),
+        "remote_trailers": item_data.get("RemoteTrailers"),
+        "people": item_data.get("People"),
+        "provider_ids": item_data.get("ProviderIds"),
+        "status": item_data.get("Status"),
+        "air_days": item_data.get("AirDays"),
+        "end_date": item_data.get("EndDate"),
+        "child_count": item_data.get("ChildCount"),
+        "recursive_item_count": item_data.get("RecursiveItemCount"),
+        "season_name": item_data.get("SeasonName"),
+        "series_studio": item_data.get("SeriesStudio"),
+        "container": item_data.get("Container"),
+        "is_hd": item_data.get("IsHD"),
+        "has_subtitles": item_data.get("HasSubtitles"),
+        "local_trailer_count": item_data.get("LocalTrailerCount"),
+        "special_feature_count": item_data.get("SpecialFeatureCount"),
+        "album_artists": names("AlbumArtists"),
+        "date_last_media_added": item_data.get("DateLastMediaAdded"),
+    }
+    return {key: value for key, value in values.items() if value is not None}
 
 
 class JellyfinAPI:
@@ -145,10 +230,43 @@ class JellyfinAPI:
         # Connection management
         self.last_connection_check = 0
         self.connection_check_interval = 300  # 5 minutes
+        # Why the last connection check failed; None after one that reached Jellyfin
+        self.last_connection_error: Optional[BaseException] = None
         self.max_retries = 3
         self.retry_delay = 2  # seconds
 
         self.logger.info(f"Jellyfin API client initialized for {config.server_url}")
+
+    def _new_client(self) -> JellyfinClient:
+        """A Jellyfin client set up for the configured server, user and API key, with SSL verification on for an
+        https address. Its auth.server-id is empty until connect() reads the server's id: the client library names
+        the server by it when a request finds the server unreachable or is refused, and fails with KeyError
+        'auth.server-id' without it. The library's token revoke, which a refused request runs, is replaced by
+        _keep_the_api_key."""
+        client = JellyfinClient()
+        client.config.app(self.config.client_name, self.config.client_version, self.config.device_name,
+                          self.config.device_id)
+        if self.config.server_url.lower().startswith('https://'):
+            client.config.data["auth.ssl"] = True
+            self.logger.debug("SSL verification enabled for HTTPS connection")
+        else:
+            client.config.data["auth.ssl"] = False
+            self.logger.debug("SSL verification disabled for HTTP connection")
+        client.config.data['auth.server'] = self.config.server_url
+        client.config.data['auth.server-name'] = "Jellyfin Server"
+        client.config.data['auth.server-id'] = ""
+        client.config.data['auth.user_id'] = self.config.user_id
+        client.config.data['auth.token'] = self.config.api_key
+        client.auth.revoke_token = self._keep_the_api_key
+        return client
+
+    def _keep_the_api_key(self) -> None:
+        """Runs in place of the client library's token revoke when Jellyfin answers a request 401. The revoke would
+        erase the API key from the client, and every later request would go without one until a restart, since the
+        connection check reads Jellyfin's public information, which needs no key; the key stays and the refusal is
+        logged."""
+        self.logger.warning("Jellyfin refused the API key; it is sent again with the next request. If this repeats, "
+                            "check JELLYFIN_API_KEY against Dashboard > API Keys in Jellyfin")
 
     async def connect(self) -> bool:
         """
@@ -189,28 +307,12 @@ class JellyfinAPI:
             try:
                 self.logger.debug(f"Jellyfin connection attempt {attempt}/{self.max_retries}")
 
-                # Create and configure Jellyfin client
-                self.client = JellyfinClient()
-                self.client.config.app(self.config.client_name, self.config.client_version,
-                                       self.config.device_name, self.config.device_id)
-
-                # Auto-enable SSL verification for HTTPS URLs
-                if self.config.server_url.lower().startswith('https://'):
-                    self.client.config.data["auth.ssl"] = True
-                    self.logger.debug("SSL verification enabled for HTTPS connection")
-                else:
-                    self.client.config.data["auth.ssl"] = False
-                    self.logger.debug("SSL verification disabled for HTTP connection")
-
-                # Set server and authentication
-                self.client.config.data['auth.server'] = self.config.server_url
-                self.client.config.data['auth.server-name'] = "Jellyfin Server"
-                self.client.config.data['auth.user_id'] = self.config.user_id
-                self.client.config.data['auth.token'] = self.config.api_key
+                self.client = self._new_client()
 
                 # Test connection with system info call
                 system_info = await self.get_system_info()
                 if system_info:
+                    self.client.config.data['auth.server-id'] = system_info.get('Id', "")
                     # Try different possible field names for version
                     server_name = system_info.get('ServerName', 'Unknown')
                     server_version = (
@@ -235,7 +337,7 @@ class JellyfinAPI:
                     raise ConnectionError(f"SSL verification failed: {e}")
 
             except Exception as e:
-                self.logger.warning(f"Connection attempt {attempt} failed: {e}")
+                self.logger.warning(f"Connection attempt {attempt} failed: {connection_failure_reason(e)}")
 
                 if attempt < self.max_retries:
                     delay = self.retry_delay * (2 ** (attempt - 1))  # Exponential backoff
@@ -255,9 +357,9 @@ class JellyfinAPI:
         It's designed to be lightweight for frequent calls.
 
         **Connection Verification Strategy:**
-        - Cached result for recent checks (within 5 minutes)
-        - Periodic health check with system info API call
-        - Automatic reconnection on connection loss
+        - Within connection_check_interval of the last check that reached Jellyfin, it counts as connected
+        - After that, Jellyfin's public system information is asked for, past the server-information cache, so an
+          outage is seen at the next check; why a check failed is kept in last_connection_error
 
         Returns:
             bool: True if connected and healthy, False otherwise
@@ -278,27 +380,31 @@ class JellyfinAPI:
         """
         if not self.client:
             return False
-
-        # Check if we need to verify connection health
-        time_since_check = time.time() - self.last_connection_check
-
-        if time_since_check > self.connection_check_interval:
-            try:
-                # Perform lightweight health check
-                system_info = await self.get_system_info()
-                if system_info:
-                    self.last_connection_check = time.time()
-                    self.logger.debug("Connection health check passed")
-                    return True
-                else:
-                    self.logger.warning("Connection health check failed")
-                    return False
-            except Exception as e:
-                self.logger.warning(f"Connection health check error: {e}")
-                return False
-        else:
-            # Use cached connection status
+        if time.time() - self.last_connection_check <= self.connection_check_interval:
             return True
+
+        try:
+            public_info = await asyncio.to_thread(self.client.jellyfin.try_server)
+        except Exception as error:
+            self.last_connection_error = error
+            self.logger.warning(f"Connection health check failed: {connection_failure_reason(error)}")
+            return False
+        if not public_info:
+            self.last_connection_error = ConnectionError("Jellyfin answered without its system information")
+            self.logger.warning("Connection health check failed: Jellyfin answered without its system information")
+            return False
+
+        self.last_connection_check = time.time()
+        self.last_connection_error = None
+        self._cached_server_info, self._server_info_cache_time = public_info, time.time()
+        self.logger.debug("Connection health check passed")
+        return True
+
+    @property
+    def server_name(self) -> Optional[str]:
+        """The server's name from the last system information it gave, kept while it cannot be reached; None before
+        any was read."""
+        return (self._cached_server_info or {}).get("ServerName")
 
     async def get_system_info(self) -> Optional[Dict[str, Any]]:
         """
@@ -365,7 +471,7 @@ class JellyfinAPI:
                     
                     return public_info
             except Exception as e:
-                self.logger.debug(f"Could not get public system info: {e}")
+                self.logger.debug(f"Could not get public system info: {connection_failure_reason(e)}")
             
             # Fallback to configuration endpoint (doesn't have version but better than nothing)
             response = await asyncio.to_thread(self.client.jellyfin.get_system_info)
@@ -383,7 +489,7 @@ class JellyfinAPI:
                 self.logger.warning("Empty response from system info API")
                 return None
         except Exception as e:
-            self.logger.error(f"Failed to get system info: {e}")
+            self.logger.error(f"Failed to get system info: {connection_failure_reason(e)}")
             return None
 
     async def get_item(self, item_id: str) -> Optional[Dict[str, Any]]:
@@ -439,7 +545,7 @@ class JellyfinAPI:
                 return None
 
         except Exception as e:
-            self.logger.error(f"Failed to retrieve item {item_id}: {e}")
+            self.logger.error(f"Failed to retrieve item {item_id}: {connection_failure_reason(e)}")
             return None
 
     def _calculate_optimal_batch_size(self, total_items: int) -> int:
@@ -487,6 +593,9 @@ class JellyfinAPI:
     async def get_server_stats(self) -> Dict[str, Any]:
         """
         Collect comprehensive server statistics from Jellyfin.
+
+        total_items is the total of the library listing a full pass reads: the number of items a complete library
+        sync stores. library_stats counts the same kinds in each of the user's views.
         
         Returns:
             Dictionary containing server stats
@@ -503,9 +612,9 @@ class JellyfinAPI:
                     stats['server_id'] = server_info.get('Id', 'Unknown')
                     stats['server_status'] = 'online'
             except Exception as e:
-                self.logger.warning(f"Could not get server info: {e}")
+                self.logger.warning(f"Could not get server info: {connection_failure_reason(e)}")
                 stats['server_status'] = 'error'
-                stats['last_error'] = str(e)
+                stats['last_error'] = connection_failure_reason(e)
             
             # Get user statistics
             try:
@@ -521,7 +630,7 @@ class JellyfinAPI:
                                 active_count += 1
                 stats['active_users'] = active_count
             except Exception as e:
-                self.logger.warning(f"Could not get user stats: {e}")
+                self.logger.warning(f"Could not get user stats: {connection_failure_reason(e)}")
             
             # Get library statistics
             try:
@@ -537,9 +646,14 @@ class JellyfinAPI:
                 photo_count = 0
                 book_count = 0
                 
-                # Get ALL item counts across ALL libraries using user_items
-                # This matches how we sync - getting everything recursively
+                # The total of the listing a full pass reads, which is every item the library sync covers, then the
+                # count of each kind
                 try:
+                    listing = await asyncio.to_thread(self.client.jellyfin.user_items,
+                        params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': LIBRARY_KINDS}
+                    )
+                    total_items = listing.get('TotalRecordCount', 0) if listing else 0
+
                     # Movies
                     all_movies = await asyncio.to_thread(self.client.jellyfin.user_items,
                         params={'Recursive': True, 'Limit': 1, 'IncludeItemTypes': 'Movie'}
@@ -591,7 +705,7 @@ class JellyfinAPI:
                     book_count = all_books.get('TotalRecordCount', 0) if all_books else 0
                     
                 except Exception as e:
-                    self.logger.warning(f"Could not get item counts: {e}")
+                    self.logger.warning(f"Could not get item counts: {connection_failure_reason(e)}")
                 
                 if libraries and 'Items' in libraries:
                     for library in libraries['Items']:
@@ -606,12 +720,11 @@ class JellyfinAPI:
                                     'ParentId': lib_id,
                                     'Recursive': True,
                                     'Limit': 1,
-                                    'IncludeItemTypes': 'Movie,Series,Season,Episode,Audio,MusicAlbum,Photo,Book'
+                                    'IncludeItemTypes': LIBRARY_KINDS
                                 }
                             )
                             
                             item_count = lib_items.get('TotalRecordCount', 0) if lib_items else 0
-                            total_items += item_count
                             
                             library_stats[lib_name] = {
                                 'type': lib_type,
@@ -620,7 +733,8 @@ class JellyfinAPI:
                             }
                                 
                         except Exception as e:
-                            self.logger.warning(f"Could not get stats for library {lib_name}: {e}")
+                            self.logger.warning(f"Could not get stats for library {lib_name}: "
+                                                f"{connection_failure_reason(e)}")
                 
                 stats['total_items'] = total_items
                 stats['movie_count'] = movie_count
@@ -634,23 +748,8 @@ class JellyfinAPI:
                 stats['library_stats'] = library_stats
                 
             except Exception as e:
-                self.logger.warning(f"Could not get library stats: {e}")
-            
-            # Get system info using async method with caching
-            try:
-                system_info = await self.get_system_info()
-                if system_info:
-                    stats['system_info'] = {
-                        'operating_system': system_info.get('OperatingSystem', 'Unknown'),
-                        'architecture': system_info.get('SystemArchitecture', 'Unknown'),
-                        'has_update': system_info.get('HasUpdateAvailable', False),
-                        'encoding_threads': system_info.get('EncodingThreadCount', 0),
-                        'transcoding_temp_path': system_info.get('TranscodingTempPath', ''),
-                        'cache_path': system_info.get('CachePath', ''),
-                    }
-            except Exception as e:
-                self.logger.warning(f"Could not get system info: {e}")
-            
+                self.logger.warning(f"Could not get library stats: {connection_failure_reason(e)}")
+
             # Get plugin info
             try:
                 plugins = await asyncio.to_thread(self.client.jellyfin.get_plugins)
@@ -664,7 +763,7 @@ class JellyfinAPI:
                         })
                     stats['plugin_stats'] = plugin_list
             except Exception as e:
-                self.logger.warning(f"Could not get plugin info: {e}")
+                self.logger.warning(f"Could not get plugin info: {connection_failure_reason(e)}")
             
             # Calculate storage size (approximate based on media items)
             # This is a rough estimate - actual implementation would need different approach
@@ -673,7 +772,7 @@ class JellyfinAPI:
             return stats
             
         except Exception as e:
-            self.logger.error(f"Failed to collect server stats: {e}")
+            self.logger.error(f"Failed to collect server stats: {connection_failure_reason(e)}")
             return {
                 'server_status': 'error',
                 'last_error': str(e)
@@ -774,11 +873,13 @@ class JellyfinAPI:
                 try:
                     # Request ONLY fields needed for DatabaseItem and content hash
                     # This minimal field set reduces API payload by ~70% for faster syncing
-                    # Note: Path field removed - rename detection uses content hash + name instead
                     sync_fields = ",".join([
                         # Media stream information (required for change detection)
                         "MediaStreams",  # → Video/Audio/Subtitle specs for content hash
                         "MediaSources",  # → File size and container info
+                        # The item's file or folder: a replaced file is paired with its replacement by folder, and
+                        # an item is placed in its library by it
+                        "Path",
 
                         # TV Series hierarchy (required for episode identification)
                         "IndexNumber",  # → Episode/Season number
@@ -832,19 +933,79 @@ class JellyfinAPI:
                     await asyncio.sleep(0.1)
 
                 except Exception as e:
-                    self.logger.error(f"Error retrieving batch at index {start_index}: {e}")
+                    self.logger.error(f"Error retrieving batch at index {start_index}: {connection_failure_reason(e)}")
                     break
 
             self.logger.info(f"Library retrieval completed: {len(all_items)} items retrieved")
             return all_items
 
         except Exception as e:
-            self.logger.error(f"Failed to retrieve library items: {e}")
+            self.logger.error(f"Failed to retrieve library items: {connection_failure_reason(e)}")
             return []
+
+    async def get_libraries(self) -> List[Dict[str, Any]]:
+        """Jellyfin's libraries as {id, name, kind, locations}: the library's item id, its name, its collection type
+        (movies, tvshows, music and so on; None for a mixed library) and the folders it reads, from
+        /Library/VirtualFolders."""
+        folders = await asyncio.to_thread(self.client.jellyfin._get, "Library/VirtualFolders")
+        return [{"id": folder.get("ItemId"), "name": folder.get("Name"), "kind": folder.get("CollectionType"),
+                 "locations": list(folder.get("Locations") or [])} for folder in folders or []]
+
+    async def get_ancestor_ids(self, item_id: str) -> List[str]:
+        """The ids of an item's ancestors as the configured user sees them, nearest first, from
+        /Items/{id}/Ancestors: for an episode its season, its series, its library's own folder (the id get_libraries
+        gives the library) and the user's root folder."""
+        ancestors = await asyncio.to_thread(self.client.jellyfin._get, f"Items/{item_id}/Ancestors",
+                                            {"userId": self.config.user_id})
+        return [ancestor.get("Id") for ancestor in ancestors or []]
+
+    async def get_items_of_kinds(self, item_ids: List[str], kinds: Sequence[str]) -> List[Dict[str, Any]]:
+        """The items among item_ids whose kind is one of kinds, as the configured user sees them, each with its Id,
+        Name and Type; every id is looked up, 100 to a request."""
+        found = []
+        for start in range(0, len(item_ids), 100):
+            response = await asyncio.to_thread(self.client.jellyfin.user_items, params={
+                "Ids": ",".join(item_ids[start:start + 100]), "IncludeItemTypes": ",".join(kinds), "Recursive": True})
+            found.extend((response or {}).get("Items") or [])
+        return found
+
+    async def get_items_whole(self, item_ids: List[str]) -> List[Dict[str, Any]]:
+        """The items among item_ids that Jellyfin has, each read whole: every field Jellyfin has for it, as the
+        configured user sees it; every id is looked up, 100 to a request."""
+        found = []
+        for start in range(0, len(item_ids), 100):
+            response = await asyncio.to_thread(self.client.jellyfin.user_items, params={
+                "Ids": ",".join(item_ids[start:start + 100]), "Fields": ALL_ITEM_FIELDS, "Recursive": True})
+            found.extend((response or {}).get("Items") or [])
+        return found
+
+    async def get_listed_ids(self, item_ids: Sequence[str], page_size: int = 10000) -> set:
+        """The ids among item_ids that the configured user's library listing includes. A read by id also finds
+        records the listing leaves out, such as a second record of a season or one outside every library, so the
+        listing a full pass reads is read again, ids only and without Jellyfin's total count, page_size items to a
+        request: each request starts where the items returned so far end, and the listing ends at a request that
+        returns none or once every id is found. An answer without items raises."""
+        wanted = set(item_ids)
+        listed = set()
+        start_index = 0
+        while wanted:
+            response = await asyncio.to_thread(self.client.jellyfin.user_items, params={
+                "Recursive": True, "IncludeItemTypes": LIBRARY_KINDS, "StartIndex": start_index, "Limit": page_size,
+                "EnableImages": False, "EnableUserData": False, "EnableTotalRecordCount": False})
+            if not isinstance(response, dict) or not isinstance(response.get("Items"), list):
+                raise ConnectionError(f"Jellyfin answered the library listing at {start_index:,} without items")
+            if not response["Items"]:
+                break
+            ids = {item.get("Id") for item in response["Items"]}
+            listed |= wanted & ids
+            wanted -= ids
+            start_index += len(response["Items"])
+        return listed
 
     async def get_items_stream(
         self,
-        batch_size: Optional[int] = None
+        batch_size: Optional[int] = None,
+        changed_since: Optional[datetime] = None
     ) -> AsyncGenerator[Tuple[List[Dict[str, Any]], int], None]:
         """
         Stream library items in batches as an async generator.
@@ -865,13 +1026,15 @@ class JellyfinAPI:
         - Suitable for libraries with millions of items
         
         **Error Handling:**
-        - Yields successfully fetched batches even if later batches fail
-        - Logs errors but continues attempting to fetch remaining batches
-        - Consumer can decide how to handle partial results
+        - Raises when Jellyfin cannot be reached or a request fails before the total is known
+        - A later batch that fails is logged and skipped, so the consumer sees fewer items than the total
         
         Args:
             batch_size (Optional[int]): Number of items per request. If None, uses adaptive sizing
-            
+            changed_since (Optional[datetime]): Only the items Jellyfin saved at or after this time
+                (Jellyfin's MinDateLastSaved), each read whole; None streams every item, each read light with its
+                Etag
+
         Yields:
             Tuple[List[Dict[str, Any]], int]: Tuple of (batch_items, total_record_count)
                 where batch_items is the current batch and total_record_count is the
@@ -898,23 +1061,30 @@ class JellyfinAPI:
             Ensure proper exception handling in the consumer to avoid connection leaks.
         """
         if not await self.is_connected():
-            self.logger.error("Cannot stream items: not connected to Jellyfin")
-            return
-            
+            raise ConnectionError("Cannot stream items: not connected to Jellyfin")
+
         try:
             start_index = 0
             total_record_count = None  # Initialize to None to avoid reference before assignment
             
             # Hardcoded optimal API request delay
             api_request_delay = 0.1  # 100ms between requests
-            
+
+            # The items the stream covers, for the count and for every batch
+            filters = {
+                'Recursive': True,
+                'IncludeItemTypes': LIBRARY_KINDS,
+            }
+            if changed_since is not None:
+                filters['MinDateLastSaved'] = changed_since.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
             # Get initial count to determine adaptive batch size if not specified
             if batch_size is None:
                 initial_response = await asyncio.to_thread(self.client.jellyfin.user_items,
                     params={
                         'StartIndex': 0,
                         'Limit': 1,
-                        'Recursive': True
+                        **filters
                     }
                 )
                 if initial_response and 'TotalRecordCount' in initial_response:
@@ -929,20 +1099,25 @@ class JellyfinAPI:
             
             while True:
                 try:
-                    # Use minimal sync fields for streaming (same as get_all_items)
-                    sync_fields = ",".join([
+                    # A changes pass reads each item whole. A full pass reads each item light, with the Etag that
+                    # tells whether the item's stored whole copy is current.
+                    sync_fields = ALL_ITEM_FIELDS if changed_since is not None else ",".join([
                         # Media stream information (required for change detection)
                         "MediaStreams",  # → Video/Audio/Subtitle specs for content hash
                         "MediaSources",  # → File size and container info
+                        # The item's file or folder: a replaced file is paired with its replacement by folder, and
+                        # an item is placed in its library by it
+                        "Path",
                         # TV Series hierarchy (required for episode identification)
                         "IndexNumber",  # → Episode/Season number
                         "ParentIndexNumber",  # → Season number for episodes
                         "SeriesName",  # → Series name for episodes
                         "SeriesId",  # → Series ID for hierarchy
                         "SeasonId",  # → Season ID for hierarchy
-                        "ProductionYear"  # → Year for identification
+                        "ProductionYear",  # → Year for identification
+                        "Etag",
                     ])
-                    
+
                     # Add delay between requests to avoid overwhelming the server
                     if start_index > 0:  # No delay for first request
                         await asyncio.sleep(api_request_delay)
@@ -951,10 +1126,9 @@ class JellyfinAPI:
                         params={
                             'StartIndex': start_index,
                             'Limit': batch_size,
-                            'Recursive': True,
                             'Fields': sync_fields,
-                            'IncludeItemTypes': 'Movie,Series,Season,Episode,Audio,MusicAlbum,Book,Photo',
-                            'EnableTotalRecordCount': True
+                            'EnableTotalRecordCount': True,
+                            **filters
                         }
                     )
                     
@@ -983,19 +1157,22 @@ class JellyfinAPI:
                     await asyncio.sleep(0.1)
                     
                 except Exception as e:
-                    self.logger.error(f"Error retrieving batch at index {start_index}: {e}")
-                    # Continue trying to fetch remaining batches
+                    # Without a total there is no telling how many items the stream covers, so it cannot go on
+                    if total_record_count is None:
+                        raise
+                    # A later batch is skipped; the consumer then sees fewer items than the total
+                    self.logger.error(f"Error retrieving batch at index {start_index}: {connection_failure_reason(e)}")
                     start_index += batch_size
-                    if total_record_count and start_index >= total_record_count:
+                    if start_index >= total_record_count:
                         break
                     await asyncio.sleep(1)  # Wait longer after an error
-                    
+
             self.logger.info("Library streaming completed")
-            
+
         except Exception as e:
-            self.logger.error(f"Failed during library streaming: {e}")
-            # Generator will naturally terminate on exception
-            
+            self.logger.error(f"Failed during library streaming: {connection_failure_reason(e)}")
+            raise
+
     async def convert_to_database_item(self, item_data: Dict[str, Any]):
         """
         Convert Jellyfin API response directly to DatabaseItem for efficient syncs.
@@ -1229,7 +1406,7 @@ class JellyfinAPI:
             name = item_data.get('Name', 'Unknown')
             item_type = item_data.get('Type', 'Unknown')
             year = item_data.get('ProductionYear')
-            overview = item_data.get('Overview', '')
+            overview = plain_text(item_data.get('Overview', ''))
 
             # ==================== SERVER INFORMATION ====================
             # Server info for webhook compatibility (fetch if needed)
@@ -1247,7 +1424,7 @@ class JellyfinAPI:
                     server_name = server_info.get('ServerName')
                     server_version = server_info.get('Version')
             except Exception as e:
-                self.logger.debug(f"Could not fetch server info: {e}")
+                self.logger.debug(f"Could not fetch server info: {connection_failure_reason(e)}")
 
             # ==================== THUMBNAILS ====================
             # Add image tags from webhook data
@@ -1500,12 +1677,15 @@ class JellyfinAPI:
             album_artist = item_data.get('AlbumArtist')
             artists = []
 
-            if item_type in ['Audio', 'MusicVideo', 'MusicAlbum']:
+            if item_type in ['Audio', 'AudioBook', 'MusicVideo', 'MusicAlbum']:
                 # Extract artists from ArtistItems or Artists field
                 if 'ArtistItems' in item_data:
                     artists = [artist.get('Name', '') for artist in item_data['ArtistItems']]
                 elif 'Artists' in item_data:
                     artists = item_data['Artists']
+
+            authors = [person['Name'] for person in item_data.get('People') or []
+                       if person.get('Type') == 'Author' and person.get('Name')]
 
             # ==================== TIMESTAMP INFORMATION ====================
             # Extract and format timestamp information
@@ -1527,7 +1707,8 @@ class JellyfinAPI:
             # ==================== ADDITIONAL METADATA ====================
             # Extract additional metadata fields
             official_rating = item_data.get('OfficialRating')
-            tagline = item_data.get('Tagline', '')
+            # Jellyfin lists an item's taglines; the first is its tagline
+            tagline = item_data.get('Tagline') or next(iter(item_data.get('Taglines') or []), '')
 
             # ==================== PHOTO-SPECIFIC METADATA ====================
             # For image/photo content
@@ -1651,11 +1832,16 @@ class JellyfinAPI:
                 # Music-specific metadata
                 album=album,
                 artists=artists,
+                authors=authors,
                 album_artist=album_artist,
 
                 # Photo-specific metadata
                 width=width,
                 height=height,
+
+                # The whole item, and its commonly used fields under lowercase names
+                jellyfin=item_data,
+                **common_fields(item_data),
 
                 # Internal tracking
                 file_size=file_size
@@ -1671,372 +1857,8 @@ class JellyfinAPI:
                 item_id=item_data.get('Id', 'unknown'),
                 name=item_data.get('Name', 'Unknown Item'),
                 item_type=item_data.get('Type', 'Unknown'),
+                jellyfin=item_data,
             )
-
-    # jellyfin_api.py - Optimized enrichment method
-
-    async def enrich_media_item_for_notification(
-            self,
-            media_item: MediaItem,
-            item_data: Optional[Dict[str, Any]] = None,
-            retry_on_failure: bool = True
-    ) -> MediaItem:
-        """
-        Enrich a MediaItem with ADDITIONAL Jellyfin fields not present in webhook.
-
-        This method adds fields that are useful for Discord notifications but
-        aren't included in the webhook payload and don't need database storage.
-        It only fetches and adds fields that are missing, not overwriting existing data.
-
-        Args:
-            media_item: Base MediaItem with webhook fields already populated
-            item_data: Optional pre-fetched item data to avoid re-fetching
-            retry_on_failure: Whether to retry once on API failure
-
-        Returns:
-            MediaItem: Same instance enriched with additional type-specific fields
-
-        Note:
-            Checks each field before setting to avoid overwriting webhook data.
-            Only fetches fields that webhooks don't provide.
-        """
-        try:
-            # Fetch full item data if not provided
-            if not item_data:
-                self.logger.debug(
-                    f"Fetching additional data for enrichment: {media_item.item_id} ({media_item.item_type})")
-                try:
-                    item_data = await self.get_item(media_item.item_id)
-                except Exception as e:
-                    if retry_on_failure:
-                        self.logger.warning(f"First enrichment fetch failed, retrying: {e}")
-                        await asyncio.sleep(0.5)
-                        try:
-                            item_data = await self.get_item(media_item.item_id)
-                        except Exception as retry_error:
-                            self.logger.error(f"Enrichment fetch retry failed: {retry_error}")
-                            return media_item
-                    else:
-                        self.logger.error(f"Enrichment fetch failed: {e}")
-                        return media_item
-
-            if not item_data:
-                self.logger.warning(f"Could not fetch enrichment data for {media_item.item_id}")
-                return media_item
-
-            # Track fields we're adding for logging
-            added_fields = []
-
-            # ==================== FIELDS NOT IN WEBHOOK PAYLOAD ====================
-            # Only add fields that webhooks don't provide
-
-            # Original title (not in webhook)
-            if not hasattr(media_item, 'original_title') or not media_item.original_title:
-                media_item.original_title = item_data.get('OriginalTitle')
-                if media_item.original_title:
-                    added_fields.append('original_title')
-
-            # Image tags beyond primary (webhook only has Video_0_PrimaryImageItemId)
-            image_tags = item_data.get('ImageTags', {})
-            if not hasattr(media_item, 'logo_image_tag'):
-                media_item.logo_image_tag = image_tags.get('Logo')
-                media_item.thumb_image_tag = image_tags.get('Thumb')
-                media_item.banner_image_tag = image_tags.get('Banner')
-                media_item.art_image_tag = image_tags.get('Art')
-                media_item.disc_image_tag = image_tags.get('Disc')
-                media_item.box_image_tag = image_tags.get('Box')
-                if any([media_item.logo_image_tag, media_item.thumb_image_tag, media_item.banner_image_tag]):
-                    added_fields.append('additional_images')
-
-            # Backdrop images (not in webhook)
-            if not hasattr(media_item, 'backdrop_image_tags'):
-                media_item.backdrop_image_tags = item_data.get('BackdropImageTags', [])
-                if media_item.backdrop_image_tags:
-                    added_fields.append('backdrop_images')
-
-            # Screenshots (not in webhook)
-            if not hasattr(media_item, 'screenshot_image_tags'):
-                media_item.screenshot_image_tags = item_data.get('ScreenshotImageTags', [])
-                if media_item.screenshot_image_tags:
-                    added_fields.append('screenshots')
-
-            # Ratings not in webhook
-            if not hasattr(media_item, 'critic_rating') or media_item.critic_rating is None:
-                media_item.critic_rating = item_data.get('CriticRating')
-                media_item.critic_rating_summary = item_data.get('CriticRatingSummary')
-                if media_item.critic_rating:
-                    added_fields.append('critic_rating')
-
-            if not hasattr(media_item, 'community_rating') or media_item.community_rating is None:
-                media_item.community_rating = item_data.get('CommunityRating')
-                media_item.vote_count = item_data.get('VoteCount')
-                if media_item.community_rating:
-                    added_fields.append('community_rating')
-
-            # External URLs (not in webhook)
-            if not hasattr(media_item, 'external_urls'):
-                media_item.external_urls = item_data.get('ExternalUrls', [])
-                media_item.home_page_url = item_data.get('HomePageUrl')
-                if media_item.external_urls or media_item.home_page_url:
-                    added_fields.append('external_urls')
-
-            # Additional provider IDs not in webhook (webhook has imdb, tmdb, tvdb, tvdbslug)
-            provider_ids = item_data.get('ProviderIds', {})
-            if not hasattr(media_item, 'zap2it_id'):
-                media_item.zap2it_id = provider_ids.get('Zap2It')
-                media_item.musicbrainz_id = provider_ids.get('MusicBrainz')
-                media_item.audiodbartist_id = provider_ids.get('AudioDbArtist')
-                media_item.audiodbalbum_id = provider_ids.get('AudioDbAlbum')
-                media_item.gamesdb_id = provider_ids.get('GamesDb')
-                if any([media_item.zap2it_id, media_item.musicbrainz_id]):
-                    added_fields.append('additional_provider_ids')
-
-            # ==================== MEDIA TYPE SPECIFIC ENRICHMENT ====================
-            media_type = media_item.item_type.lower() if media_item.item_type else ""
-
-            if media_type == 'movie':
-                self._enrich_movie_only_fields(media_item, item_data, added_fields)
-            elif media_type in ['series', 'season', 'episode']:
-                self._enrich_tv_only_fields(media_item, item_data, media_type, added_fields)
-            elif media_type in ['audio', 'musicalbum', 'musicartist']:
-                self._enrich_music_only_fields(media_item, item_data, added_fields)
-            elif media_type == 'photo':
-                self._enrich_photo_only_fields(media_item, item_data, added_fields)
-
-            # ALL media streams (webhook only has first of each type)
-            self._enrich_all_media_streams(media_item, item_data, added_fields)
-
-            # Mark item as enriched
-            if added_fields:
-                media_item.is_enriched = True
-                media_item.enrichment_timestamp = datetime.now(timezone.utc).isoformat()
-                media_item.enriched_fields = added_fields
-
-                self.logger.info(f"Enriched {media_item.name} ({media_item.item_type}) with {len(added_fields)} "
-                                 f"additional field groups: {', '.join(added_fields[:5])}")
-            else:
-                self.logger.debug(f"No additional enrichment needed for {media_item.name} - webhook data sufficient")
-
-            return media_item
-
-        except Exception as e:
-            self.logger.error(f"Failed to enrich media item {media_item.item_id}: {e}", exc_info=True)
-            return media_item
-
-    def _enrich_movie_only_fields(self, media_item: MediaItem, item_data: Dict[str, Any],
-                                  added_fields: List[str]) -> None:
-        """
-        Add movie-specific fields NOT present in webhook.
-        """
-        # Financial information (not in webhook)
-        if not hasattr(media_item, 'budget'):
-            media_item.budget = item_data.get('Budget')
-            media_item.revenue = item_data.get('Revenue')
-            if media_item.budget or media_item.revenue:
-                added_fields.append('financial_info')
-
-        # Awards and metascore (not in webhook)
-        if not hasattr(media_item, 'awards'):
-            media_item.awards = item_data.get('Awards')
-            media_item.metascore = item_data.get('Metascore')
-            if media_item.awards or media_item.metascore:
-                added_fields.append('awards_scores')
-
-        # Collection info (not in webhook)
-        if not hasattr(media_item, 'tmdb_collection_name'):
-            media_item.tmdb_collection_name = item_data.get('TmdbCollectionName')
-            if media_item.tmdb_collection_name:
-                added_fields.append('collection_info')
-
-        # Additional taglines (webhook may have one in Tagline field)
-        if not hasattr(media_item, 'taglines'):
-            media_item.taglines = item_data.get('Taglines', [])
-            if media_item.taglines:
-                added_fields.append('taglines')
-
-        # Trailers (not in webhook)
-        if not hasattr(media_item, 'remote_trailers'):
-            media_item.remote_trailers = []
-            for trailer in item_data.get('RemoteTrailers', []):
-                media_item.remote_trailers.append({
-                    'url': trailer.get('Url'),
-                    'name': trailer.get('Name'),
-                    'type': trailer.get('Type'),
-                    'is_direct_link': trailer.get('IsDirectLink', False)
-                })
-            if media_item.remote_trailers:
-                added_fields.append('trailers')
-
-        # Special features count (not in webhook)
-        if not hasattr(media_item, 'special_feature_count'):
-            media_item.local_trailer_count = item_data.get('LocalTrailerCount', 0)
-            media_item.special_feature_count = item_data.get('SpecialFeatureCount', 0)
-            if media_item.special_feature_count > 0:
-                added_fields.append('special_features')
-
-        # Technical details not in webhook
-        if not hasattr(media_item, 'video_type'):
-            media_item.video_type = item_data.get('VideoType')  # BluRay, DVD, File
-            media_item.iso_type = item_data.get('IsoType')
-            media_item.video_3d_format = item_data.get('Video3DFormat')
-            if media_item.video_type:
-                added_fields.append('media_format')
-
-        # Recommendations (not in webhook)
-        if not hasattr(media_item, 'recommendations'):
-            media_item.recommendations = item_data.get('Recommendations', [])
-            if media_item.recommendations:
-                added_fields.append('recommendations')
-
-    def _enrich_tv_only_fields(self, media_item: MediaItem, item_data: Dict[str, Any],
-                               media_type: str, added_fields: List[str]) -> None:
-        """
-        Add TV-specific fields NOT present in webhook.
-        """
-        # Series status and schedule (not in webhook)
-        if media_type == 'series' and not hasattr(media_item, 'status'):
-            media_item.status = item_data.get('Status')  # Continuing/Ended
-            media_item.air_days = item_data.get('AirDays', [])
-            media_item.air_time = item_data.get('AirTime')
-            if media_item.status:
-                added_fields.append('series_status')
-
-        # Episode alternate numbering (not in webhook)
-        if media_type == 'episode':
-            if not hasattr(media_item, 'absolute_episode_number'):
-                media_item.absolute_episode_number = item_data.get('AbsoluteEpisodeNumber')
-                media_item.dvd_season_number = item_data.get('DvdSeasonNumber')
-                media_item.dvd_episode_number = item_data.get('DvdEpisodeNumber')
-                media_item.airs_before_season_number = item_data.get('AirsBeforeSeasonNumber')
-                media_item.airs_after_season_number = item_data.get('AirsAfterSeasonNumber')
-                media_item.airs_before_episode_number = item_data.get('AirsBeforeEpisodeNumber')
-                if media_item.absolute_episode_number or media_item.dvd_episode_number:
-                    added_fields.append('alternate_numbering')
-
-            # Season name (not in webhook)
-            if not hasattr(media_item, 'season_name'):
-                media_item.season_name = item_data.get('SeasonName')
-                if media_item.season_name:
-                    added_fields.append('season_name')
-
-    def _enrich_music_only_fields(self, media_item: MediaItem, item_data: Dict[str, Any],
-                                  added_fields: List[str]) -> None:
-        """
-        Add music-specific fields NOT present in webhook.
-        """
-        # Detailed artist information (webhook only has basic artists list)
-        if not hasattr(media_item, 'album_artists_data'):
-            media_item.album_artists_data = item_data.get('AlbumArtists', [])
-            media_item.artist_items = item_data.get('ArtistItems', [])
-            if media_item.album_artists_data or media_item.artist_items:
-                added_fields.append('detailed_artists')
-
-        # Music metadata not in webhook
-        if not hasattr(media_item, 'composers'):
-            media_item.composers = item_data.get('Composers', [])
-            media_item.contributors = item_data.get('Contributors', [])
-            media_item.moods = item_data.get('Moods', [])
-            media_item.styles = item_data.get('Styles', [])
-            if any([media_item.composers, media_item.contributors, media_item.moods]):
-                added_fields.append('music_metadata')
-
-        # Lyrics (not in webhook)
-        if not hasattr(media_item, 'lyrics'):
-            media_item.lyrics = item_data.get('Lyrics')
-            if media_item.lyrics:
-                added_fields.append('lyrics')
-
-        # MusicBrainz IDs (webhook doesn't have these)
-        if not hasattr(media_item, 'musicbrainz_artist_id'):
-            media_item.musicbrainz_artist_id = item_data.get('MusicBrainzArtistId')
-            media_item.musicbrainz_album_id = item_data.get('MusicBrainzAlbumId')
-            media_item.musicbrainz_album_artist_id = item_data.get('MusicBrainzAlbumArtistId')
-            media_item.musicbrainz_track_id = item_data.get('MusicBrainzTrackId')
-            media_item.musicbrainz_release_group_id = item_data.get('MusicBrainzReleaseGroupId')
-            if media_item.musicbrainz_track_id:
-                added_fields.append('musicbrainz_ids')
-
-        # Track/disc numbers (not always in webhook)
-        if not hasattr(media_item, 'track_number'):
-            media_item.track_number = item_data.get('IndexNumber')
-            media_item.disc_number = item_data.get('ParentIndexNumber')
-            media_item.total_discs = item_data.get('TotalDiscs')
-            if media_item.track_number:
-                added_fields.append('track_info')
-
-    def _enrich_photo_only_fields(self, media_item: MediaItem, item_data: Dict[str, Any],
-                                  added_fields: List[str]) -> None:
-        """
-        Add photo-specific EXIF fields NOT present in webhook.
-        """
-        # Camera information (not in webhook)
-        if not hasattr(media_item, 'camera_make'):
-            media_item.camera_make = item_data.get('CameraMake')
-            media_item.camera_model = item_data.get('CameraModel')
-            media_item.software = item_data.get('Software')
-            if media_item.camera_make or media_item.camera_model:
-                added_fields.append('camera_info')
-
-        # Photo settings (not in webhook)
-        if not hasattr(media_item, 'exposure_time'):
-            media_item.exposure_time = item_data.get('ExposureTime')
-            media_item.focal_length = item_data.get('FocalLength')
-            media_item.aperture = item_data.get('Aperture')
-            media_item.shutter_speed = item_data.get('ShutterSpeed')
-            media_item.iso_speed_rating = item_data.get('IsoSpeedRating')
-            if media_item.exposure_time or media_item.focal_length:
-                added_fields.append('photo_settings')
-
-        # GPS information (not in webhook)
-        if not hasattr(media_item, 'latitude'):
-            media_item.latitude = item_data.get('Latitude')
-            media_item.longitude = item_data.get('Longitude')
-            media_item.altitude = item_data.get('Altitude')
-            if media_item.latitude and media_item.longitude:
-                added_fields.append('gps_location')
-
-    def _enrich_all_media_streams(self, media_item: MediaItem, item_data: Dict[str, Any],
-                                  added_fields: List[str]) -> None:
-        """
-        Add ALL media streams - webhook only provides first of each type.
-
-        Webhook provides Video_0_*, Audio_0_*, Subtitle_0_*
-        This adds all additional streams for multi-track media.
-        """
-        all_streams = item_data.get('MediaStreams', [])
-
-        # Get all video streams (webhook only has Video_0)
-        video_streams = [s for s in all_streams if s.get('Type') == 'Video']
-        if len(video_streams) > 1:  # Only add if there are multiple
-            media_item.video_streams = video_streams
-            media_item.video_stream_count = len(video_streams)
-            added_fields.append('multiple_video_streams')
-
-        # Get all audio streams (webhook only has Audio_0)
-        audio_streams = [s for s in all_streams if s.get('Type') == 'Audio']
-        if len(audio_streams) > 1:  # Only add if there are multiple
-            media_item.audio_streams = audio_streams
-            media_item.audio_stream_count = len(audio_streams)
-            added_fields.append('multiple_audio_streams')
-
-        # Get all subtitle streams (webhook only has Subtitle_0)
-        subtitle_streams = [s for s in all_streams if s.get('Type') == 'Subtitle']
-        if len(subtitle_streams) > 1:  # Only add if there are multiple
-            media_item.subtitle_streams = subtitle_streams
-            media_item.subtitle_stream_count = len(subtitle_streams)
-            added_fields.append('multiple_subtitle_streams')
-
-        # Default stream indices (not in webhook)
-        if not hasattr(media_item, 'default_audio_stream_index'):
-            media_item.default_audio_stream_index = item_data.get('DefaultAudioStreamIndex')
-            media_item.default_subtitle_stream_index = item_data.get('DefaultSubtitleStreamIndex')
-
-        # Media sources for multi-version items
-        media_sources = item_data.get('MediaSources', [])
-        if len(media_sources) > 1:
-            media_item.all_media_sources = media_sources
-            media_item.media_source_count = len(media_sources)
-            added_fields.append('multiple_versions')
 
     async def test_connection(self) -> Dict[str, Any]:
         """
@@ -2122,5 +1944,5 @@ class JellyfinAPI:
 
         except Exception as e:
             test_results['error'] = str(e)
-            self.logger.error(f"Connection test failed: {e}")
+            self.logger.error(f"Connection test failed: {connection_failure_reason(e)}")
             return test_results

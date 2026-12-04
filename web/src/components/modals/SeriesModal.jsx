@@ -1,7 +1,10 @@
 import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
-import { XMarkIcon, TvIcon, CalendarDaysIcon, ClockIcon, PlayCircleIcon } from '@heroicons/react/24/outline'
+import { XMarkIcon, TvIcon, CalendarDaysIcon, ClockIcon, PlayCircleIcon, StarIcon } from '@heroicons/react/24/outline'
 import useItemMetadata from '../../hooks/useItemMetadata'
+import NotificationFooter from './NotificationFooter'
+import { countOf, providerName } from '../../utils/notificationNames'
+import { personKey, uniquePeople } from '../../utils/people'
 
 export default function SeriesModal({ isOpen, onClose, notification }) {
   const { metadata, loading, error } = useItemMetadata(isOpen, notification, 'series')
@@ -40,7 +43,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black bg-opacity-75" />
+          <div className="fixed inset-0 bg-black/75" />
         </Transition.Child>
 
         <div className="fixed inset-0 overflow-y-auto">
@@ -56,7 +59,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
             >
               <Dialog.Panel className="w-full max-w-4xl transform overflow-hidden rounded-2xl bg-white dark:bg-gray-800 shadow-xl transition-all">
                 {/* Header with backdrop - Consistent height of h-64 like MovieModal */}
-                <div className="relative h-64 bg-gradient-to-br from-indigo-500 to-purple-600">
+                <div className="relative h-64 bg-linear-to-br from-indigo-500 to-purple-600">
                   {metadata?.backdrop_url && !metadata.deleted && (
                     <img 
                       src={metadata.backdrop_url} 
@@ -64,7 +67,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                       className="absolute inset-0 w-full h-full object-cover opacity-70"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                  <div className="absolute inset-0 bg-linear-to-t from-black/80 via-black/40 to-transparent" />
                   
                   {/* Close button - Same position as other modals */}
                   <button
@@ -76,7 +79,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
 
                   {/* Title overlay - Consistent layout with artwork on left */}
                   <div className="absolute bottom-0 left-0 right-0 p-6">
-                    <div className="flex items-start gap-4">
+                    <div className="flex items-end gap-4">
                       {/* Poster - Same size as MovieModal (w-32 h-48) */}
                       {metadata?.thumbnail_url && !metadata.deleted ? (
                         <img 
@@ -90,7 +93,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                         </div>
                       )}
                       <div className="flex-1 text-white">
-                        <h2 className="text-3xl font-bold mb-2">{metadata?.name || notification?.item_name}</h2>
+                        <h2 className="text-3xl font-bold mb-2">{metadata?.name || notification?.name}</h2>
                         <div className="flex flex-wrap items-center gap-4 text-sm">
                           {metadata?.year && (
                             <span className="flex items-center gap-1">
@@ -100,22 +103,23 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                             </span>
                           )}
                           {metadata?.status && (
-                            <span className={`px-2 py-0.5 rounded ${getStatusColor(metadata.status)} text-white`}>
+                            <span className={`px-2 py-0.5 rounded-sm ${getStatusColor(metadata.status)} text-white`}>
                               {metadata.status}
                             </span>
                           )}
-                          {metadata?.season_count && (
+                          {metadata?.season_count > 0 && (
                             <span className="flex items-center gap-1">
                               <PlayCircleIcon className="h-4 w-4" />
-                              {metadata.season_count} Seasons
+                              {countOf(metadata.season_count, 'season')}
                             </span>
                           )}
-                          {metadata?.episode_count && (
-                            <span>{metadata.episode_count} Episodes</span>
+                          {metadata?.episode_count > 0 && (
+                            <span>{countOf(metadata.episode_count, 'episode')}</span>
                           )}
-                          {metadata?.community_rating && (
+                          {metadata?.community_rating > 0 && (
                             <span className="flex items-center gap-1">
-                              ⭐ {metadata.community_rating.toFixed(1)}/10
+                              <StarIcon className="h-4 w-4" />
+                              {metadata.community_rating.toFixed(1)}/10
                             </span>
                           )}
                         </div>
@@ -135,11 +139,11 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                   {loading ? (
                     <div className="text-center py-8">
                       <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
-                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading metadata...</p>
+                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading the details from Jellyfin...</p>
                     </div>
                   ) : error ? (
                     <div className="text-center py-8">
-                      <p className="text-red-500">Failed to load additional metadata</p>
+                      <p className="text-red-500">The details could not be loaded from Jellyfin.</p>
                       <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{error}</p>
                     </div>
                   ) : metadata?.deleted ? (
@@ -165,7 +169,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                           </div>
                           <div>
                             <p className="text-gray-500 dark:text-gray-400">Rating</p>
-                            <p className="font-medium text-gray-900 dark:text-white">{metadata?.official_rating || 'Not Rated'}</p>
+                            <p className="font-medium text-gray-900 dark:text-white">{metadata?.official_rating || 'Not rated'}</p>
                           </div>
                         </div>
                         {metadata?.premiere_date && (
@@ -187,7 +191,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                       {/* Overview */}
                       {metadata?.overview && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Overview</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Story</h3>
                           <p className="text-gray-600 dark:text-gray-300 leading-relaxed">{metadata.overview}</p>
                         </div>
                       )}
@@ -197,8 +201,8 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                         <div>
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Genres</h3>
                           <div className="flex flex-wrap gap-2">
-                            {metadata.genres.map((genre, idx) => (
-                              <span key={idx} className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 rounded-full text-sm">
+                            {metadata.genres.map((genre) => (
+                              <span key={genre} className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 rounded-full text-sm">
                                 {genre}
                               </span>
                             ))}
@@ -209,10 +213,10 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                       {/* Cast & Crew */}
                       {metadata?.people && metadata.people.length > 0 && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Cast & Crew</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Cast and crew</h3>
                           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                            {metadata.people.map((person, idx) => (
-                              <div key={idx} className="flex items-center gap-2">
+                            {uniquePeople(metadata.people).map((person) => (
+                              <div key={personKey(person)} className="flex items-center gap-2">
                                 <div className="w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-full flex items-center justify-center">
                                   <span className="text-xs font-semibold text-gray-600 dark:text-gray-400">
                                     {person.Name?.charAt(0) || '?'}
@@ -233,8 +237,8 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                         <div>
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Studios</h3>
                           <div className="flex flex-wrap gap-2">
-                            {metadata.studios.map((studio, idx) => (
-                              <span key={idx} className="px-3 py-1 bg-gray-100 dark:bg-gray-700 rounded text-sm text-gray-700 dark:text-gray-300">
+                            {metadata.studios.map((studio) => (
+                              <span key={studio} className="px-3 py-1 bg-gray-100 dark:bg-gray-700 rounded-sm text-sm text-gray-700 dark:text-gray-300">
                                 {studio}
                               </span>
                             ))}
@@ -248,8 +252,8 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">External IDs</h3>
                           <div className="flex flex-wrap gap-2">
                             {Object.entries(metadata.provider_ids).map(([provider, id]) => (
-                              <span key={provider} className="px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded text-xs">
-                                <span className="text-gray-500 dark:text-gray-400">{provider}:</span>
+                              <span key={provider} className="px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded-sm text-xs">
+                                <span className="text-gray-500 dark:text-gray-400">{providerName(provider)}:</span>
                                 <span className="ml-1 text-gray-900 dark:text-white font-medium">{id}</span>
                               </span>
                             ))}
@@ -259,28 +263,7 @@ export default function SeriesModal({ isOpen, onClose, notification }) {
                     </div>
                   )}
 
-                  {/* Notification Info - Consistent footer */}
-                  <div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-700">
-                    <div className="flex items-center justify-between text-sm">
-                      <div className="text-gray-500 dark:text-gray-400">
-                        <span>Event: </span>
-                        <span className={`font-medium ${
-                          notification?.event_type === 'new' ? 'text-green-600 dark:text-green-400' :
-                          notification?.event_type === 'upgraded' ? 'text-blue-600 dark:text-blue-400' :
-                          notification?.event_type === 'deleted' ? 'text-red-600 dark:text-red-400' :
-                          'text-gray-600 dark:text-gray-400'
-                        }`}>
-                          {notification?.event_type === 'new' ? 'New Series Added' :
-                           notification?.event_type === 'upgraded' ? 'Series Updated' :
-                           notification?.event_type === 'deleted' ? 'Series Removed' :
-                           notification?.event_type}
-                        </span>
-                      </div>
-                      <div className="text-gray-500 dark:text-gray-400">
-                        {new Date(notification?.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
+                  <NotificationFooter notification={notification} />
                 </div>
               </Dialog.Panel>
             </Transition.Child>

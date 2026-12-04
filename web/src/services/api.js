@@ -192,6 +192,7 @@ export const apiService = {
 
   // Config
   getConfig: () => api.get('/api/config'),
+  getConfigEnvironment: () => api.get('/api/config/environment'),
   updateConfig: (section, key, value) => api.put('/api/config', { section, key, value }),
 
   // Templates

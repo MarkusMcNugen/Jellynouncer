@@ -20,6 +20,7 @@ import { apiService } from '../services/api';
 import { Icon } from '../components/FontAwesomeIcon';
 import logger from '../services/logger';
 import { syncEtaLabel } from '../utils/syncProgress';
+import { prefersReducedMotion } from '../utils/motion';
 
 // Register Chart.js components
 ChartJS.register(
@@ -34,6 +35,107 @@ ChartJS.register(
   Legend,
   Filler
 );
+
+// For anyone whose system asks for reduced motion, the charts appear already drawn instead of animating in
+if (prefersReducedMotion()) {
+  ChartJS.defaults.animation = false;
+}
+
+// Reads the overview and the health check and logs what came back; refreshFirst first asks the web API to refresh its
+// statistics, Jellyfin's included
+const loadOverview = async (refreshFirst) => {
+  if (refreshFirst) {
+    logger.debug('[Overview] Triggering force refresh of all stats including Jellyfin');
+    try {
+      await apiService.refreshOverview();
+      logger.info('[Overview] Force refresh initiated');
+    } catch (err) {
+      logger.warn('[Overview] Refresh endpoint failed, continuing with normal fetch', err);
+    }
+  }
+
+  logger.debug('[Overview] Starting parallel API calls');
+  const apiTimer = logger.startTimer('[Overview] API calls');
+  const [overviewData, healthData] = await Promise.all([
+    apiService.getOverview(),
+    apiService.healthCheck(),
+  ]);
+  apiTimer.end();
+
+  logger.info('[Overview] API responses received', {
+    overviewStatus: overviewData?.status,
+    healthStatus: healthData?.status,
+    hasOverviewData: !!overviewData?.data,
+    hasHealthData: !!healthData?.data,
+    overviewKeys: overviewData?.data ? Object.keys(overviewData.data) : [],
+    healthKeys: healthData?.data ? Object.keys(healthData.data) : []
+  });
+
+  const overview = overviewData?.data;
+  logger.debug('[Overview] Processing overview data - detailed inspection', {
+    hasData: !!overview,
+    dataType: typeof overview,
+    keys: overview ? Object.keys(overview) : [],
+    jellyfin_stats: {
+      exists: !!overview?.jellyfin_stats,
+      keys: overview?.jellyfin_stats ? Object.keys(overview.jellyfin_stats) : [],
+      total_items: overview?.jellyfin_stats?.total_items,
+      server_status: overview?.jellyfin_stats?.server_status
+    },
+    webhook_stats: {
+      exists: !!overview?.webhook_stats,
+      received: overview?.webhook_stats?.received,
+      failed: overview?.webhook_stats?.failed
+    },
+    notification_stats: {
+      exists: !!overview?.notification_stats,
+      sent: overview?.notification_stats?.sent,
+      failed: overview?.notification_stats?.failed
+    },
+    synced_items: {
+      exists: !!overview?.synced_items,
+      total: overview?.synced_items?.total,
+      database_size_mb: overview?.synced_items?.database_size_mb
+    },
+    historical_stats: {
+      exists: !!overview?.historical_stats,
+      hasHourly: !!overview?.historical_stats?.hourly,
+      hourlyCount: overview?.historical_stats?.hourly?.length,
+      hasTotals: !!overview?.historical_stats?.totals
+    }
+  });
+
+  logger.debug('[Overview] Processing health data', {
+    status: healthData?.data?.status,
+    components: healthData?.data?.components ? Object.keys(healthData.data.components) : [],
+    componentValues: healthData?.data?.components
+  });
+
+  const notifications = overview?.recent_notifications || [];
+  logger.debug('[Overview] Processing notifications', {
+    count: notifications.length,
+    hasNotifications: notifications.length > 0,
+    firstNotification: notifications[0] ? {
+      title: notifications[0].title,
+      event: notifications[0].event,
+      status: notifications[0].status,
+      timestamp: notifications[0].timestamp
+    } : null
+  });
+  logger.debug('[Overview] Channel routing data', {
+    channel_routing: overview?.channel_routing,
+    channel_routing_values: overview?.channel_routing ? Object.entries(overview.channel_routing) : [],
+    notification_stats: overview?.notification_stats
+  });
+  logger.debug('[Overview] Recent notifications data', {
+    notifications_count: notifications.length,
+    first_notification: notifications[0],
+    has_discord_webhook: notifications[0]?.discord_webhook,
+    has_processing_time: notifications[0]?.processing_time_ms
+  });
+
+  return { overview, health: healthData?.data, notifications };
+};
 
 const Overview = () => {
   const [loading, setLoading] = useState(true);
@@ -52,161 +154,69 @@ const Overview = () => {
   // Set once the first load finishes; a forced refresh before then is an ordinary load
   const loadedRef = useRef(false);
 
-  const fetchData = useCallback(async (forceRefresh = false) => {
+  // Reads the overview into the page; a forced refresh before the first load finishes is an ordinary load
+  const fetchData = useCallback((forceRefresh = false) => {
     const fetchTimer = logger.startTimer('[Overview] fetchData execution');
     logger.debug('[Overview] fetchData called', { forceRefresh });
-
-    try {
-      setRefreshing(true);
-      
-      // If force refresh requested and not initial load, call refresh endpoint
-      if (forceRefresh && loadedRef.current) {
-        logger.debug('[Overview] Triggering force refresh of all stats including Jellyfin');
-        try {
-          await apiService.refreshOverview();
-          logger.info('[Overview] Force refresh initiated');
-        } catch (err) {
-          logger.warn('[Overview] Refresh endpoint failed, continuing with normal fetch', err);
-        }
-      }
-      
-      logger.debug('[Overview] Starting parallel API calls');
-      
-      const apiTimer = logger.startTimer('[Overview] API calls');
-      const [overviewData, healthData] = await Promise.all([
-        apiService.getOverview(),
-        apiService.healthCheck(),
-      ]);
-      apiTimer.end();
-
-      logger.info('[Overview] API responses received', {
-        overviewStatus: overviewData?.status,
-        healthStatus: healthData?.status,
-        hasOverviewData: !!overviewData?.data,
-        hasHealthData: !!healthData?.data,
-        overviewKeys: overviewData?.data ? Object.keys(overviewData.data) : [],
-        healthKeys: healthData?.data ? Object.keys(healthData.data) : []
-      });
-
-      // Extract data from axios response
-      const overview = overviewData?.data;
-      
-      // Deep inspection of overview data
-      logger.debug('[Overview] Processing overview data - detailed inspection', {
-        hasData: !!overview,
-        dataType: typeof overview,
-        keys: overview ? Object.keys(overview) : [],
-        jellyfin_stats: {
-          exists: !!overview?.jellyfin_stats,
-          keys: overview?.jellyfin_stats ? Object.keys(overview.jellyfin_stats) : [],
-          total_items: overview?.jellyfin_stats?.total_items,
-          server_status: overview?.jellyfin_stats?.server_status
+    return loadOverview(forceRefresh && loadedRef.current)
+      .then(
+        ({ overview, health, notifications }) => {
+          setStats(overview);
+          setHealth(health);
+          setRecentNotifications(notifications);
+          setError(null);
+          logger.info('[Overview] Data fetch completed successfully', {
+            statsSet: !!overview,
+            healthSet: !!health,
+            notificationsCount: notifications.length
+          });
+          fetchTimer.end();
         },
-        webhook_stats: {
-          exists: !!overview?.webhook_stats,
-          received: overview?.webhook_stats?.received,
-          failed: overview?.webhook_stats?.failed
+        (err) => {
+          logger.error('[Overview] API Error occurred', {
+            message: err.message,
+            response: err.response?.data,
+            status: err.response?.status,
+            statusText: err.response?.statusText,
+            url: err.config?.url,
+            stack: err.stack
+          });
+          setError('The overview could not be loaded.');
         },
-        notification_stats: {
-          exists: !!overview?.notification_stats,
-          sent: overview?.notification_stats?.sent,
-          failed: overview?.notification_stats?.failed
-        },
-        synced_items: {
-          exists: !!overview?.synced_items,
-          total: overview?.synced_items?.total,
-          database_size_mb: overview?.synced_items?.database_size_mb
-        },
-        historical_stats: {
-          exists: !!overview?.historical_stats,
-          hasHourly: !!overview?.historical_stats?.hourly,
-          hourlyCount: overview?.historical_stats?.hourly?.length,
-          hasTotals: !!overview?.historical_stats?.totals
-        }
+      )
+      .finally(() => {
+        loadedRef.current = true;
+        setLoading(false);
+        setRefreshing(false);
+        logger.debug('[Overview] Fetch complete');
       });
-      
-      setStats(overview);
-      
-      logger.debug('[Overview] Processing health data', {
-        status: healthData?.data?.status,
-        components: healthData?.data?.components ? Object.keys(healthData.data.components) : [],
-        componentValues: healthData?.data?.components
-      });
-      setHealth(healthData?.data);
-      
-      const notifications = overview?.recent_notifications || [];
-      logger.debug('[Overview] Processing notifications', {
-        count: notifications.length,
-        hasNotifications: notifications.length > 0,
-        firstNotification: notifications[0] ? {
-          title: notifications[0].title,
-          event: notifications[0].event,
-          status: notifications[0].status,
-          timestamp: notifications[0].timestamp
-        } : null
-      });
-      setRecentNotifications(notifications);
-      
-      // Debug logging for Discord channel routing
-      logger.debug('[Overview] Channel routing data', {
-        channel_routing: overview?.channel_routing,
-        channel_routing_values: overview?.channel_routing ? Object.entries(overview.channel_routing) : [],
-        notification_stats: overview?.notification_stats
-      });
-      
-      // Debug logging for notifications
-      logger.debug('[Overview] Recent notifications data', {
-        notifications_count: notifications.length,
-        first_notification: notifications[0],
-        has_discord_webhook: notifications[0]?.discord_webhook,
-        has_processing_time: notifications[0]?.processing_time_ms
-      });
-      
-      setError(null);
-      logger.info('[Overview] Data fetch completed successfully', {
-        statsSet: !!overview,
-        healthSet: !!healthData?.data,
-        notificationsCount: notifications.length
-      });
-      
-      fetchTimer.end();
-    } catch (err) {
-      logger.error('[Overview] API Error occurred', {
-        message: err.message,
-        response: err.response?.data,
-        status: err.response?.status,
-        statusText: err.response?.statusText,
-        url: err.config?.url,
-        stack: err.stack
-      });
-      setError('Failed to fetch dashboard data');
-    } finally {
-      loadedRef.current = true;
-      setLoading(false);
-      setRefreshing(false);
-      logger.debug('[Overview] Fetch complete');
-    }
   }, []);
+
+  // A refresh someone starts, and the 30-second one, show as refreshing until they end
+  const refreshData = useCallback((forceRefresh = false) => {
+    setRefreshing(true);
+    return fetchData(forceRefresh);
+  }, [fetchData]);
 
   useEffect(() => {
     logger.debug('[Overview] useEffect triggered - initial mount');
-    void fetchData();
-    
+    fetchData();
+
     let interval;
     if (autoRefresh) {
       interval = setInterval(() => {
         logger.debug('[Overview] Auto-refresh triggered (30s interval)');
-        fetchData();
-      }, 30000); // Refresh every 30 seconds
+        refreshData();
+      }, 30000);
     }
-    
+
     return () => {
       if (interval) {
         logger.debug('[Overview] Component unmounting - clearing interval');
         clearInterval(interval);
       }
     };
-  }, [autoRefresh, fetchData]);
+  }, [autoRefresh, fetchData, refreshData]);
 
 
   const handleAutoRefreshToggle = () => {
@@ -226,21 +236,24 @@ const Overview = () => {
     }).reverse(),
     datasets: [
       {
-        label: 'Webhooks Received',
+        label: 'Webhooks received',
         data: historicalData.map(h => h.webhooks_received || h.new_items || 0).reverse(),
         borderColor: 'rgb(59, 130, 246)',
         backgroundColor: 'rgba(59, 130, 246, 0.1)',
         tension: 0.3,
       },
       {
-        label: 'Notifications Sent',
+        // Dashed and drawn above Webhooks received, which it equals whenever every webhook was announced
+        label: 'Notifications sent',
         data: historicalData.map(h => h.sent || h.notifications_sent || 0).reverse(),
         borderColor: 'rgb(34, 197, 94)',
         backgroundColor: 'rgba(34, 197, 94, 0.1)',
+        borderDash: [6, 4],
+        order: -1,
         tension: 0.3,
       },
       {
-        label: 'Webhooks Filtered',
+        label: 'Not announced',
         data: historicalData.map(h => (h.renames_filtered || 0) + (h.deletes_filtered || 0) + (h.metadata_only || 0)).reverse(),
         borderColor: 'rgb(251, 191, 36)',
         backgroundColor: 'rgba(251, 191, 36, 0.1)',
@@ -295,7 +308,7 @@ const Overview = () => {
     labels: ['Default', 'Movies', 'TV', 'Music'],
     datasets: [
       {
-        label: 'Messages Sent',
+        label: 'Messages sent',
         data: [
           channelRouting.default || 0,
           channelRouting.movies || 0,
@@ -315,7 +328,7 @@ const Overview = () => {
     }).reverse(),
     datasets: [
       {
-        label: 'Renames Filtered',
+        label: 'Renames and moves',
         data: historicalData.map(h => h.renames_filtered || 0).reverse(),
         backgroundColor: 'rgba(251, 191, 36, 0.6)',
         borderColor: 'rgb(251, 191, 36)',
@@ -323,7 +336,7 @@ const Overview = () => {
         tension: 0.4,
       },
       {
-        label: 'Deletes Filtered',
+        label: 'Deletions held back',
         data: historicalData.map(h => h.deletes_filtered || 0).reverse(),
         backgroundColor: 'rgba(239, 68, 68, 0.6)',
         borderColor: 'rgb(239, 68, 68)',
@@ -331,18 +344,18 @@ const Overview = () => {
         tension: 0.4,
       },
       {
-        label: 'Mass Renames',
-        data: historicalData.map(h => h.mass_renames || 0).reverse(),
-        backgroundColor: 'rgba(168, 85, 247, 0.6)',
-        borderColor: 'rgb(168, 85, 247)',
+        label: 'Only details changed',
+        data: historicalData.map(h => h.metadata_only || 0).reverse(),
+        backgroundColor: 'rgba(59, 130, 246, 0.6)',
+        borderColor: 'rgb(59, 130, 246)',
         fill: true,
         tension: 0.4,
       },
       {
-        label: 'Metadata Only',
-        data: historicalData.map(h => h.metadata_only || 0).reverse(),
-        backgroundColor: 'rgba(59, 130, 246, 0.6)',
-        borderColor: 'rgb(59, 130, 246)',
+        label: 'Libraries set to not announce',
+        data: historicalData.map(h => h.library_items_filtered || 0).reverse(),
+        backgroundColor: 'rgba(107, 114, 128, 0.6)',
+        borderColor: 'rgb(107, 114, 128)',
         fill: true,
         tension: 0.4,
       },
@@ -380,6 +393,23 @@ const Overview = () => {
         },
       },
     },
+  };
+
+  // The 24-hour chart lists its legend and tooltip in dataset order; a dataset's drawing order would reorder them
+  const lineChartOptions = {
+    ...chartOptions,
+    plugins: {
+      ...chartOptions.plugins,
+      legend: { ...chartOptions.plugins.legend, labels: { sort: (a, b) => a.datasetIndex - b.datasetIndex } },
+      tooltip: { ...chartOptions.plugins.tooltip, itemSort: (a, b) => a.datasetIndex - b.datasetIndex },
+    },
+  };
+
+  // A doughnut has no axes, so it takes the shared options without their scales
+  const doughnutOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: chartOptions.plugins,
   };
 
   // Special options for stacked area chart
@@ -468,23 +498,43 @@ const Overview = () => {
     return num?.toString() || '0';
   };
 
+  // Items not announced: renames and moves, deletions held back, changes to details only, and items in libraries
+  // set to not announce
+  const filtering = stats?.filtering_stats || {};
+  const notAnnounced = (filtering.renames_filtered || 0) + (filtering.deletes_filtered || 0) +
+    (filtering.metadata_only || 0) + (filtering.library_items_filtered || 0);
+  const failures = (stats?.webhook_stats?.failed || 0) + (stats?.notification_stats?.failed || 0);
+  const percentOfReceived = (count) =>
+    Math.min(count / Math.max(stats?.webhook_stats?.received || 1, 1) * 100, 100);
+
+  // Icon and colors for a service status as /api/health and the Jellyfin check report it
+  const statusLook = (status) => ({
+    online: ['circle-check', 'text-green-600 bg-green-100 dark:bg-green-900/30'],
+    offline: ['circle-xmark', 'text-red-600 bg-red-100 dark:bg-red-900/30'],
+    error: ['circle-xmark', 'text-red-600 bg-red-100 dark:bg-red-900/30'],
+    starting: ['server', 'text-yellow-600 bg-yellow-100 dark:bg-yellow-900/30'],
+    unhealthy: ['server', 'text-yellow-600 bg-yellow-100 dark:bg-yellow-900/30'],
+  }[status] ?? ['server', 'text-gray-600 bg-gray-100 dark:bg-gray-700']);
+  const webhookStatus = health?.webhook_service ?? 'unknown';
+  const jellyfinStatus = stats?.jellyfin_stats?.server_status ?? 'unknown';
+
   return (
     <div className="-mx-4 sm:-mx-6 lg:-mx-8">
-      <div className="px-4 sm:px-6 lg:px-8 space-y-8">
+      <div className="px-4 sm:px-6 lg:px-8 space-y-4">
         {/* Header */}
-        <div className="flex justify-between items-center pt-4">
+        <div className="flex flex-wrap justify-between items-center gap-3 pt-4">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Dashboard Overview</h1>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Overview</h1>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
               Monitor your Jellynouncer service health and statistics
             </p>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             {/* Auto-refresh toggle */}
             <div className="flex items-center">
               <label className="flex items-center cursor-pointer">
                 <span className="mr-3 text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Auto-refresh
+                  Refresh automatically
                 </span>
                 <div className="relative">
                   <input
@@ -513,11 +563,11 @@ const Overview = () => {
             
             {/* Refresh button */}
             <button
-              onClick={() => fetchData(true)}
+              onClick={() => refreshData(true)}
               disabled={refreshing}
               className={`
                 inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md
-                text-white bg-purple-600 hover:bg-purple-700 focus:outline-none focus:ring-2 
+                text-white bg-purple-600 hover:bg-purple-700 focus:outline-hidden focus:ring-2 
                 focus:ring-offset-2 focus:ring-purple-500 disabled:opacity-50 disabled:cursor-not-allowed
               `}
             >
@@ -534,19 +584,19 @@ const Overview = () => {
         )}
 
         {/* SECTION 1: Jellyfin Server Statistics */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="server" className="mr-3 text-purple-600" size="lg" />
-            Jellyfin Server
+            Jellyfin server
           </h2>
           
           {/* Library Overview Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                    Total Library Items
+                    Items in Jellyfin
                   </p>
                   <p className="text-3xl font-bold text-gray-900 dark:text-white">
                     {formatNumber(
@@ -587,11 +637,11 @@ const Overview = () => {
               </div>
             </div>
 
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div className="flex-1">
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400 flex items-center">
-                    Local Database Sync
+                    Synced from Jellyfin
                     {/* Animated sync icon - only visible when syncing */}
                     {stats?.synced_items?.is_syncing && (
                       <div className="ml-2 relative group">
@@ -603,7 +653,7 @@ const Overview = () => {
                         {/* Detailed tooltip on hover */}
                         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 p-3 bg-gray-900 dark:bg-gray-700 text-white rounded-lg shadow-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
                           <div className="text-xs space-y-1">
-                            <div className="font-semibold text-purple-300 mb-2">Sync in Progress</div>
+                            <div className="font-semibold text-purple-300 mb-2">Sync running</div>
                             <div className="flex justify-between">
                               <span>Progress:</span>
                               <span className="font-medium">{(stats.synced_items.sync_progress || 0).toFixed(1)}%</span>
@@ -616,11 +666,11 @@ const Overview = () => {
                             </div>
                             <div className="flex justify-between">
                               <span>Speed:</span>
-                              <span className="font-medium">{(stats.synced_items.items_per_second || 0).toFixed(1)} items/sec</span>
+                              <span className="font-medium">{(stats.synced_items.items_per_second || 0).toFixed(1)} items a second</span>
                             </div>
                             {syncEtaLabel(stats.synced_items.eta_seconds) && (
                               <div className="flex justify-between">
-                                <span>ETA:</span>
+                                <span>Time left:</span>
                                 <span className="font-medium">{syncEtaLabel(stats.synced_items.eta_seconds)}</span>
                               </div>
                             )}
@@ -649,20 +699,26 @@ const Overview = () => {
                     Database: {(stats?.synced_items?.database_size_mb || 0).toFixed(1)} MB
                   </p>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Last sync: {stats?.synced_items?.last_sync_time ? 
-                      new Date(stats.synced_items.last_sync_time).toLocaleString() : 
-                      'Never synced'}
+                    Last sync: {stats?.synced_items?.last_sync_time
+                      ? new Date(stats.synced_items.last_sync_time).toLocaleString()
+                        + ({ changes: ', changes only', full: ', full check' }[stats.synced_items.sync_type] ?? '')
+                      : 'Not yet'}
+                  </p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Last full check: {stats?.synced_items?.last_full_check
+                      ? new Date(stats.synced_items.last_full_check).toLocaleString()
+                      : 'Not yet'}
                   </p>
                   <div className="mt-3">
                     <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
                       <div 
                         className="bg-purple-600 h-2 rounded-full transition-all duration-500"
-                        style={Object.assign({}, {
+                        style={{
                           width: `${Math.min(
                             ((stats?.synced_items?.total || 0) / Math.max(stats?.jellyfin_stats?.total_items || 1, 1)) * 100,
                             100
                           )}%`
-                        })}
+                        }}
                       />
                     </div>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -681,13 +737,13 @@ const Overview = () => {
               </div>
             </div>
 
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                    Server Status
+                    Server
                   </p>
-                  <p className="text-lg font-semibold text-gray-900 dark:text-white capitalize mt-1">
+                  <p className="text-lg font-semibold text-gray-900 dark:text-white mt-1">
                     {stats?.jellyfin_stats?.server_name || 'Unknown'}
                   </p>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
@@ -699,7 +755,7 @@ const Overview = () => {
                       stats?.jellyfin_stats?.server_status === 'error' ? 'bg-red-100 text-red-800' :
                       'bg-gray-100 text-gray-800'
                     }`}>
-                      {stats?.jellyfin_stats?.server_status || 'unknown'}
+                      {{ online: 'Online', offline: 'Offline', error: 'Error' }[stats?.jellyfin_stats?.server_status] ?? 'Unknown'}
                     </div>
                   </div>
                 </div>
@@ -712,21 +768,21 @@ const Overview = () => {
         </div>
 
         {/* SECTION 2: Processing Pipeline */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="gears" className="mr-3 text-blue-600" size="lg" />
-            Processing Pipeline
+            Webhooks and announcements
           </h2>
           
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center">
-                <div className="flex-shrink-0 p-3 bg-blue-100 dark:bg-blue-900 rounded-lg">
+                <div className="shrink-0 p-3 bg-blue-100 dark:bg-blue-900 rounded-lg">
                   <Icon icon="download" className="text-blue-600 dark:text-blue-300" size="lg" />
                 </div>
                 <div className="ml-4">
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                    Webhooks Received
+                    Webhooks received
                   </p>
                   <p className="text-2xl font-bold text-gray-900 dark:text-white">
                     {formatNumber(stats?.webhook_stats?.received || 0)}
@@ -735,22 +791,18 @@ const Overview = () => {
               </div>
             </div>
 
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center">
-                  <div className="flex-shrink-0 p-3 bg-yellow-100 dark:bg-yellow-900 rounded-lg">
+                  <div className="shrink-0 p-3 bg-yellow-100 dark:bg-yellow-900 rounded-lg">
                     <Icon icon="filter" className="text-yellow-600 dark:text-yellow-300" size="lg" />
                   </div>
                   <div className="ml-4">
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Webhooks Filtered
+                      Not announced
                     </p>
                     <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                      {formatNumber(
-                        (stats?.filtering_stats?.renames_filtered || 0) +
-                        (stats?.filtering_stats?.deletes_filtered || 0) +
-                        (stats?.filtering_stats?.mass_renames_caught || 0)
-                      )}
+                      {formatNumber(notAnnounced)}
                     </p>
                   </div>
                 </div>
@@ -773,35 +825,31 @@ const Overview = () => {
                       stroke="currentColor"
                       strokeWidth="4"
                       fill="none"
-                      strokeDasharray={`${Math.min(((stats?.filtering_stats?.renames_filtered || 0) + (stats?.filtering_stats?.deletes_filtered || 0) + (stats?.filtering_stats?.mass_renames_caught || 0)) / Math.max((stats?.webhook_stats?.received || 1), 1) * 100, 100) * 1.26} 126`}
+                      strokeDasharray={`${percentOfReceived(notAnnounced) * 1.26} 126`}
                       className="text-yellow-600 dark:text-yellow-400"
                     />
                   </svg>
                   <div className="absolute inset-0 flex items-center justify-center">
                     <span className="text-xs font-bold text-gray-900 dark:text-white">
-                      {Math.round(Math.min(((stats?.filtering_stats?.renames_filtered || 0) + (stats?.filtering_stats?.deletes_filtered || 0) + (stats?.filtering_stats?.mass_renames_caught || 0)) / Math.max((stats?.webhook_stats?.received || 1), 1) * 100, 100))}%
+                      {Math.round(percentOfReceived(notAnnounced))}%
                     </span>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center">
-                  <div className="flex-shrink-0 p-3 bg-green-100 dark:bg-green-900 rounded-lg">
+                  <div className="shrink-0 p-3 bg-green-100 dark:bg-green-900 rounded-lg">
                     <Icon icon="paper-plane" className="text-green-600 dark:text-green-300" size="lg" />
                   </div>
                   <div className="ml-4">
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Notifications Sent
+                      Announced
                     </p>
                     <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                      {(() => {
-                        const value = stats?.notification_stats?.sent || 0;
-                        console.log('🔍 Notifications Sent value:', value, 'from stats:', stats?.notification_stats);
-                        return formatNumber(value);
-                      })()}
+                      {formatNumber(stats?.notification_stats?.sent || 0)}
                     </p>
                   </div>
                 </div>
@@ -837,24 +885,18 @@ const Overview = () => {
               </div>
             </div>
 
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center">
-                  <div className="flex-shrink-0 p-3 bg-red-100 dark:bg-red-900 rounded-lg">
+                  <div className="shrink-0 p-3 bg-red-100 dark:bg-red-900 rounded-lg">
                     <Icon icon="circle-xmark" className="text-red-600 dark:text-red-300" size="lg" />
                   </div>
                   <div className="ml-4">
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Failed Webhooks
+                      Failures
                     </p>
                     <p className="text-2xl font-bold text-gray-900 dark:text-white">
-                      {(() => {
-                        const webhookFailed = stats?.webhook_stats?.failed || 0;
-                        const notifFailed = stats?.notification_stats?.failed || 0;
-                        const total = webhookFailed + notifFailed;
-                        console.log('🔍 Failed stats:', { webhookFailed, notifFailed, total });
-                        return formatNumber(total);
-                      })()}
+                      {formatNumber(failures)}
                     </p>
                   </div>
                 </div>
@@ -877,13 +919,13 @@ const Overview = () => {
                       stroke="currentColor"
                       strokeWidth="4"
                       fill="none"
-                      strokeDasharray={`${Math.min(((stats?.webhook_stats?.failed || 0) + (stats?.notification_stats?.failed || 0)) / Math.max((stats?.webhook_stats?.received || 1), 1) * 100, 100) * 1.26} 126`}
+                      strokeDasharray={`${percentOfReceived(failures) * 1.26} 126`}
                       className="text-red-600 dark:text-red-400"
                     />
                   </svg>
                   <div className="absolute inset-0 flex items-center justify-center">
                     <span className="text-xs font-bold text-gray-900 dark:text-white">
-                      {Math.round(Math.min(((stats?.webhook_stats?.failed || 0) + (stats?.notification_stats?.failed || 0)) / Math.max((stats?.webhook_stats?.received || 1), 1) * 100, 100))}%
+                      {Math.round(percentOfReceived(failures))}%
                     </span>
                   </div>
                 </div>
@@ -892,14 +934,14 @@ const Overview = () => {
           </div>
 
           {/* Activity Chart */}
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
               <Icon icon="chart-line" className="mr-2" />
-              Activity Over Time (24 Hours)
+              The last 24 hours
             </h3>
             <div className="h-64">
               {historicalData.length > 0 ? (
-                <Line data={lineChartData} options={chartOptions} />
+                <Line data={lineChartData} options={lineChartOptions} />
               ) : (
                 <div className="flex items-center justify-center h-full text-gray-500">
                   <span>No activity data available for the last 24 hours</span>
@@ -910,35 +952,35 @@ const Overview = () => {
         </div>
 
         {/* SECTION 3: Content Distribution & Routing */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="route" className="mr-3 text-green-600" size="lg" />
-            Content Distribution & Discord Routing
+            What was announced, and where
           </h2>
           
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Content Type Distribution */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 <Icon icon="chart-pie" className="mr-2" />
-                Content Types
+                Kinds of items
               </h3>
               <div className="h-64">
                 {(contentStats.total_movies || contentStats.total_series || contentStats.total_episodes || contentStats.total_music) ? (
-                  <Doughnut data={contentTypeChartData} options={Object.assign({}, chartOptions, { aspectRatio: 1 })} />
+                  <Doughnut data={contentTypeChartData} options={doughnutOptions} />
                 ) : (
                   <div className="flex items-center justify-center h-full text-gray-500">
-                    <span>No content data available</span>
+                    <span>Nothing announced yet</span>
                   </div>
                 )}
               </div>
             </div>
 
             {/* Channel Routing */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 <Icon icon="hashtag" className="mr-2" />
-                Discord Channels
+                Discord webhooks
               </h3>
               <div className="h-64">
                 <Bar data={channelChartData} options={chartOptions} />
@@ -946,10 +988,10 @@ const Overview = () => {
             </div>
 
             {/* Processing Stats */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 <Icon icon="list-check" className="mr-2" />
-                Processing Summary
+                Summary
               </h3>
               <div className="space-y-4">
                 {(() => {
@@ -957,10 +999,8 @@ const Overview = () => {
                   const newItems = stats?.historical_stats?.totals?.total_new || 0;
                   const upgradedItems = stats?.historical_stats?.totals?.total_upgraded || 0;
                   const deletedItems = stats?.historical_stats?.totals?.total_deleted || 0;
-                  const filteredItems = (stats?.filtering_stats?.renames_filtered || 0) +
-                                       (stats?.filtering_stats?.deletes_filtered || 0) +
-                                       (stats?.filtering_stats?.metadata_only || 0);
-                  
+                  const filteredItems = notAnnounced;
+
                   const totalProcessed = newItems + upgradedItems + deletedItems + filteredItems;
                   
                   // Calculate percentages (avoid division by zero)
@@ -973,13 +1013,13 @@ const Overview = () => {
                     <>
                       <div>
                         <div className="flex justify-between items-center mb-1">
-                          <span className="text-sm text-gray-600 dark:text-gray-400">New Items</span>
+                          <span className="text-sm text-gray-600 dark:text-gray-400">New</span>
                           <span className="text-sm font-medium">{newItems}</span>
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
                           {newItems > 0 && (
                             <div className="bg-green-600 h-2 rounded-full transition-all duration-500" 
-                                 style={Object.assign({}, {width: `${newPercent}%`})}></div>
+                                 style={{width: `${newPercent}%`}}></div>
                           )}
                         </div>
                       </div>
@@ -991,7 +1031,7 @@ const Overview = () => {
                         <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
                           {upgradedItems > 0 && (
                             <div className="bg-blue-600 h-2 rounded-full transition-all duration-500" 
-                                 style={Object.assign({}, {width: `${upgradedPercent}%`})}></div>
+                                 style={{width: `${upgradedPercent}%`}}></div>
                           )}
                         </div>
                       </div>
@@ -1003,19 +1043,19 @@ const Overview = () => {
                         <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
                           {deletedItems > 0 && (
                             <div className="bg-red-600 h-2 rounded-full transition-all duration-500" 
-                                 style={Object.assign({}, {width: `${deletedPercent}%`})}></div>
+                                 style={{width: `${deletedPercent}%`}}></div>
                           )}
                         </div>
                       </div>
                       <div>
                         <div className="flex justify-between items-center mb-1">
-                          <span className="text-sm text-gray-600 dark:text-gray-400">Filtered</span>
+                          <span className="text-sm text-gray-600 dark:text-gray-400">Not announced</span>
                           <span className="text-sm font-medium">{filteredItems}</span>
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
                           {filteredItems > 0 && (
                             <div className="bg-yellow-600 h-2 rounded-full transition-all duration-500" 
-                                 style={Object.assign({}, {width: `${filteredPercent}%`})}></div>
+                                 style={{width: `${filteredPercent}%`}}></div>
                           )}
                         </div>
                       </div>
@@ -1028,18 +1068,18 @@ const Overview = () => {
         </div>
 
         {/* SECTION 4: Filtering Intelligence */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="shield-halved" className="mr-3 text-yellow-600" size="lg" />
-            Filtering Intelligence
+            Not announced
           </h2>
           
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Filtering Trends Chart */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 <Icon icon="filter" className="mr-2" />
-                Filtering Trends (24 Hours)
+                Held back in the last 24 hours
               </h3>
               <div className="h-64">
                 <Line data={filteringTrendData} options={stackedAreaOptions} />
@@ -1047,16 +1087,16 @@ const Overview = () => {
             </div>
 
             {/* Filtering Effectiveness */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-                <Icon icon="shield-check" className="mr-2" />
-                Filtering Effectiveness
+                <Icon icon="shield-halved" className="mr-2" />
+                What was held back
               </h3>
               <div className="space-y-3">
                 <div className="flex justify-between items-center">
                   <span className="text-sm text-gray-600 dark:text-gray-400">
                     <Icon icon="file-pen" className="mr-2" size="sm" />
-                    Renames Filtered
+                    Renames and moves
                   </span>
                   <span className="text-lg font-semibold text-gray-900 dark:text-white">
                     {stats?.filtering_stats?.renames_filtered || 0}
@@ -1065,7 +1105,7 @@ const Overview = () => {
                 <div className="flex justify-between items-center">
                   <span className="text-sm text-gray-600 dark:text-gray-400">
                     <Icon icon="trash-can" className="mr-2" size="sm" />
-                    Deletes Filtered
+                    Deletions held back
                   </span>
                   <span className="text-lg font-semibold text-gray-900 dark:text-white">
                     {stats?.filtering_stats?.deletes_filtered || 0}
@@ -1073,34 +1113,29 @@ const Overview = () => {
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-sm text-gray-600 dark:text-gray-400">
-                    <Icon icon="layer-group" className="mr-2" size="sm" />
-                    Mass Renames Caught
-                  </span>
-                  <span className="text-lg font-semibold text-gray-900 dark:text-white">
-                    {stats?.filtering_stats?.mass_renames_caught || 0}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-gray-600 dark:text-gray-400">
                     <Icon icon="code-branch" className="mr-2" size="sm" />
-                    Metadata-Only Updates
+                    Only details changed
                   </span>
                   <span className="text-lg font-semibold text-gray-900 dark:text-white">
                     {stats?.filtering_stats?.metadata_only || 0}
                   </span>
                 </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-gray-600 dark:text-gray-400">
+                    <Icon icon="bell-slash" className="mr-2" size="sm" />
+                    Libraries set to not announce
+                  </span>
+                  <span className="text-lg font-semibold text-gray-900 dark:text-white">
+                    {stats?.filtering_stats?.library_items_filtered || 0}
+                  </span>
+                </div>
                 <div className="mt-4 pt-3 border-t border-gray-200 dark:border-gray-700">
                   <div className="flex justify-between items-center">
                     <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      Total Spam Prevented
+                      Total not announced
                     </span>
                     <span className="text-xl font-bold text-green-600 dark:text-green-400">
-                      {formatNumber(
-                        (stats?.filtering_stats?.renames_filtered || 0) +
-                        (stats?.filtering_stats?.deletes_filtered || 0) +
-                        (stats?.filtering_stats?.mass_renames_caught || 0) +
-                        (stats?.filtering_stats?.metadata_only || 0)
-                      )}
+                      {formatNumber(notAnnounced)}
                     </span>
                   </div>
                 </div>
@@ -1110,19 +1145,19 @@ const Overview = () => {
         </div>
 
         {/* SECTION 4: Recent Notifications */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="bell" className="mr-3 text-purple-600" size="lg" />
-            Recent Notifications
+            Recent notifications
           </h2>
           
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm">
             <div className="p-6">
               {recentNotifications.length > 0 ? (
                 <div className="space-y-4">
-                  {recentNotifications.slice(0, 10).map((notification, index) => (
+                  {recentNotifications.slice(0, 10).map((notification) => (
                     <NotificationItem
-                      key={notification.id || index}
+                      key={notification.id}
                       notification={notification}
                       onClick={() => {
                         setSelectedNotification(notification);
@@ -1155,7 +1190,7 @@ const Overview = () => {
                 className="w-full inline-flex items-center justify-center px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-medium rounded-lg transition-colors duration-200"
               >
                 <Icon icon="bell" className="mr-2" />
-                View All Notifications
+                See the full history
                 <Icon icon="arrow-right" className="ml-2" />
               </Link>
             </div>
@@ -1163,22 +1198,22 @@ const Overview = () => {
         </div>
 
         {/* SECTION 5: System Health (moved to bottom) */}
-        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-6">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
+        <div className="bg-gray-50 dark:bg-gray-900/50 rounded-lg p-4">
+          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-4 flex items-center">
             <Icon icon="heart-pulse" className="mr-3 text-red-600" size="lg" />
-            System Health & Performance
+            Health and performance
           </h2>
           
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Service Health Status - Consolidated Container */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Service Status</h3>
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Services</h3>
               <div className="grid grid-cols-2 gap-4">
                 {/* Web Interface Status */}
                 <div className="flex items-center justify-between p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
                   <div>
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Web Interface
+                      Web interface
                     </p>
                     <p className="mt-1 text-base font-semibold text-gray-900 dark:text-white capitalize">
                       {health ? 'Online' : 'Unknown'}
@@ -1193,29 +1228,14 @@ const Overview = () => {
                 <div className="flex items-center justify-between p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
                   <div>
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Webhook Service
+                      Webhook service
                     </p>
                     <p className="mt-1 text-base font-semibold text-gray-900 dark:text-white capitalize">
-                      {stats?.webhook_stats?.received > 0 ? 'Running' : 'Running'}
+                      {webhookStatus}
                     </p>
                   </div>
-                  <div className="p-2 rounded-full text-green-600 bg-green-100 dark:bg-green-900/30">
-                    <Icon icon="circle-check" size="lg" />
-                  </div>
-                </div>
-                
-                {/* Database Status */}
-                <div className="flex items-center justify-between p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
-                  <div>
-                    <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Database
-                    </p>
-                    <p className="mt-1 text-base font-semibold text-gray-900 dark:text-white capitalize">
-                      Connected
-                    </p>
-                  </div>
-                  <div className="p-2 rounded-full text-green-600 bg-green-100 dark:bg-green-900/30">
-                    <Icon icon="database" size="lg" />
+                  <div className={`p-2 rounded-full ${statusLook(webhookStatus)[1]}`}>
+                    <Icon icon={statusLook(webhookStatus)[0]} size="lg" />
                   </div>
                 </div>
                 
@@ -1223,36 +1243,26 @@ const Overview = () => {
                 <div className="flex items-center justify-between p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
                   <div>
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                      Jellyfin Server
+                      Jellyfin server
                     </p>
                     <p className="mt-1 text-base font-semibold text-gray-900 dark:text-white capitalize">
-                      {stats?.jellyfin_stats?.server_status === 'online' ? 'Online' :
-                       stats?.jellyfin_stats?.server_status === 'offline' ? 'Offline' :
-                       stats?.jellyfin_stats?.server_status || 'Online'}
+                      {jellyfinStatus}
                     </p>
                   </div>
-                  <div className={`p-2 rounded-full ${
-                    stats?.jellyfin_stats?.server_status === 'online' || !stats?.jellyfin_stats?.server_status ? 'text-green-600 bg-green-100 dark:bg-green-900/30' :
-                    stats?.jellyfin_stats?.server_status === 'offline' ? 'text-red-600 bg-red-100 dark:bg-red-900/30' :
-                    'text-gray-600 bg-gray-100 dark:bg-gray-700'
-                  }`}>
-                    <Icon icon={
-                      stats?.jellyfin_stats?.server_status === 'online' || !stats?.jellyfin_stats?.server_status ? 'circle-check' :
-                      stats?.jellyfin_stats?.server_status === 'offline' ? 'circle-xmark' :
-                      'server'
-                    } size="lg" />
+                  <div className={`p-2 rounded-full ${statusLook(jellyfinStatus)[1]}`}>
+                    <Icon icon={statusLook(jellyfinStatus)[0]} size="lg" />
                   </div>
                 </div>
               </div>
             </div>
 
             {/* System Performance Metrics */}
-            <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Performance Metrics</h3>
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Performance</h3>
                 <div className="grid grid-cols-2 gap-6">
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm text-gray-600 dark:text-gray-400">CPU Usage</span>
+                      <span className="text-sm text-gray-600 dark:text-gray-400">CPU</span>
                       <span className="text-sm font-medium">{stats?.system_health?.cpu_usage || 0}%</span>
                     </div>
                     <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
@@ -1261,7 +1271,7 @@ const Overview = () => {
                           (stats?.system_health?.cpu_usage || 0) > 80 ? 'bg-red-600' :
                           (stats?.system_health?.cpu_usage || 0) > 60 ? 'bg-yellow-600' : 'bg-green-600'
                         }`}
-                        style={Object.assign({}, {width: `${stats?.system_health?.cpu_usage || 0}%`})}
+                        style={{width: `${stats?.system_health?.cpu_usage || 0}%`}}
                       />
                     </div>
                   </div>
@@ -1276,13 +1286,13 @@ const Overview = () => {
                           (stats?.system_health?.memory_usage || 0) > 80 ? 'bg-red-600' :
                           (stats?.system_health?.memory_usage || 0) > 60 ? 'bg-yellow-600' : 'bg-green-600'
                         }`}
-                        style={Object.assign({}, {width: `${stats?.system_health?.memory_usage || 0}%`})}
+                        style={{width: `${stats?.system_health?.memory_usage || 0}%`}}
                       />
                     </div>
                   </div>
                   <div>
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm text-gray-600 dark:text-gray-400">Disk Usage</span>
+                      <span className="text-sm text-gray-600 dark:text-gray-400">Disk</span>
                       <span className="text-sm font-medium">{stats?.system_health?.disk_usage || 0}%</span>
                     </div>
                     <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
@@ -1291,7 +1301,7 @@ const Overview = () => {
                           (stats?.system_health?.disk_usage || 0) > 80 ? 'bg-red-600' :
                           (stats?.system_health?.disk_usage || 0) > 60 ? 'bg-yellow-600' : 'bg-green-600'
                         }`}
-                        style={Object.assign({}, {width: `${stats?.system_health?.disk_usage || 0}%`})}
+                        style={{width: `${stats?.system_health?.disk_usage || 0}%`}}
                       />
                     </div>
                   </div>

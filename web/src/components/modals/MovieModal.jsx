@@ -2,6 +2,9 @@ import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, FilmIcon, StarIcon, ClockIcon, CalendarIcon } from '@heroicons/react/24/outline'
 import useItemMetadata from '../../hooks/useItemMetadata'
+import NotificationFooter from './NotificationFooter'
+import { countOf, providerName } from '../../utils/notificationNames'
+import { personKey, uniquePeople } from '../../utils/people'
 
 export default function MovieModal({ isOpen, onClose, notification }) {
   const { metadata, loading, error } = useItemMetadata(isOpen, notification, 'movie')
@@ -26,7 +29,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black bg-opacity-75" />
+          <div className="fixed inset-0 bg-black/75" />
         </Transition.Child>
 
         <div className="fixed inset-0 overflow-y-auto">
@@ -42,7 +45,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
             >
               <Dialog.Panel className="w-full max-w-4xl transform overflow-hidden rounded-2xl bg-white dark:bg-gray-800 shadow-xl transition-all">
                 {/* Header with backdrop image */}
-                <div className="relative h-64 bg-gradient-to-br from-blue-500 to-purple-600">
+                <div className="relative h-64 bg-linear-to-br from-blue-500 to-purple-600">
                   {metadata?.backdrop_url && !metadata.deleted && (
                     <img 
                       src={metadata.backdrop_url} 
@@ -50,7 +53,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                       className="absolute inset-0 w-full h-full object-cover opacity-70"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                  <div className="absolute inset-0 bg-linear-to-t from-black/80 via-black/40 to-transparent" />
                   
                   {/* Close button */}
                   <button
@@ -62,7 +65,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
 
                   {/* Title overlay */}
                   <div className="absolute bottom-0 left-0 right-0 p-6">
-                    <div className="flex items-start gap-4">
+                    <div className="flex items-end gap-4">
                       {metadata?.thumbnail_url && !metadata.deleted ? (
                         <img 
                           src={metadata.thumbnail_url} 
@@ -75,9 +78,9 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                         </div>
                       )}
                       <div className="flex-1 text-white">
-                        <h2 className="text-3xl font-bold mb-2">{metadata?.name || notification?.item_name}</h2>
+                        <h2 className="text-3xl font-bold mb-2">{metadata?.name || notification?.name}</h2>
                         {metadata?.tagline && (
-                          <p className="text-sm italic opacity-90 mb-2">&ldquo;{metadata.tagline}&rdquo;</p>
+                          <p className="text-sm italic opacity-90 mb-2">{metadata.tagline}</p>
                         )}
                         <div className="flex flex-wrap gap-4 text-sm">
                           {metadata?.year && (
@@ -86,20 +89,20 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                               {metadata.year}
                             </span>
                           )}
-                          {metadata?.runtime_ticks && (
+                          {metadata?.runtime_ticks > 0 && (
                             <span className="flex items-center gap-1">
                               <ClockIcon className="h-4 w-4" />
                               {formatRuntime(metadata.runtime_ticks)}
                             </span>
                           )}
-                          {metadata?.community_rating && (
+                          {metadata?.community_rating > 0 && (
                             <span className="flex items-center gap-1">
                               <StarIcon className="h-4 w-4" />
                               {metadata.community_rating.toFixed(1)}/10
                             </span>
                           )}
                           {metadata?.official_rating && (
-                            <span className="px-2 py-0.5 bg-white/20 rounded">
+                            <span className="px-2 py-0.5 bg-white/20 rounded-sm">
                               {metadata.official_rating}
                             </span>
                           )}
@@ -114,11 +117,11 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                   {loading ? (
                     <div className="text-center py-8">
                       <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading metadata...</p>
+                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading the details from Jellyfin...</p>
                     </div>
                   ) : error ? (
                     <div className="text-center py-8">
-                      <p className="text-red-500">Failed to load additional metadata</p>
+                      <p className="text-red-500">The details could not be loaded from Jellyfin.</p>
                       <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{error}</p>
                     </div>
                   ) : metadata?.deleted ? (
@@ -130,7 +133,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                       {/* Overview */}
                       {metadata?.overview && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Overview</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Story</h3>
                           <p className="text-gray-600 dark:text-gray-300 leading-relaxed">{metadata.overview}</p>
                         </div>
                       )}
@@ -140,8 +143,8 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                         <div>
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Genres</h3>
                           <div className="flex flex-wrap gap-2">
-                            {metadata.genres.map((genre, idx) => (
-                              <span key={idx} className="px-3 py-1 bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 rounded-full text-sm">
+                            {metadata.genres.map((genre) => (
+                              <span key={genre} className="px-3 py-1 bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 rounded-full text-sm">
                                 {genre}
                               </span>
                             ))}
@@ -152,10 +155,10 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                       {/* Cast & Crew */}
                       {metadata?.people && metadata.people.length > 0 && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Cast & Crew</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Cast and crew</h3>
                           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                            {metadata.people.map((person, idx) => (
-                              <div key={idx} className="flex items-center gap-2">
+                            {uniquePeople(metadata.people).map((person) => (
+                              <div key={personKey(person)} className="flex items-center gap-2">
                                 <div className="w-10 h-10 bg-gray-200 dark:bg-gray-700 rounded-full flex items-center justify-center">
                                   <span className="text-xs font-semibold text-gray-600 dark:text-gray-400">
                                     {person.Name?.charAt(0) || '?'}
@@ -173,7 +176,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
 
                       {/* Technical Details */}
                       <div>
-                        <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Technical Details</h3>
+                        <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Picture and sound</h3>
                         <div className="grid grid-cols-2 gap-4 text-sm">
                           {metadata?.resolution && (
                             <div>
@@ -184,7 +187,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                           )}
                           {metadata?.video_codec && (
                             <div>
-                              <span className="text-gray-500 dark:text-gray-400">Video Codec:</span>
+                              <span className="text-gray-500 dark:text-gray-400">Video:</span>
                               <span className="ml-2 text-gray-900 dark:text-white font-medium">{metadata.video_codec.toUpperCase()}</span>
                             </div>
                           )}
@@ -193,7 +196,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                               <span className="text-gray-500 dark:text-gray-400">Audio:</span>
                               <span className="ml-2 text-gray-900 dark:text-white font-medium">
                                 {metadata.audio_codec.toUpperCase()}
-                                {metadata.audio_channels && ` ${metadata.audio_channels}ch`}
+                                {metadata.audio_channels > 0 && `, ${countOf(metadata.audio_channels, 'channel')}`}
                               </span>
                             </div>
                           )}
@@ -212,8 +215,8 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">External IDs</h3>
                           <div className="flex flex-wrap gap-2">
                             {Object.entries(metadata.provider_ids).map(([provider, id]) => (
-                              <span key={provider} className="px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded text-xs">
-                                <span className="text-gray-500 dark:text-gray-400">{provider}:</span>
+                              <span key={provider} className="px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded-sm text-xs">
+                                <span className="text-gray-500 dark:text-gray-400">{providerName(provider)}:</span>
                                 <span className="ml-1 text-gray-900 dark:text-white font-medium">{id}</span>
                               </span>
                             ))}
@@ -223,86 +226,7 @@ export default function MovieModal({ isOpen, onClose, notification }) {
                     </div>
                   )}
 
-                  {/* Notification Info */}
-                  <div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-700">
-                    <div className="space-y-3">
-                      {/* Event Type and Timestamp */}
-                      <div className="flex items-center justify-between text-sm">
-                        <div className="text-gray-500 dark:text-gray-400">
-                          <span>Event: </span>
-                          <span className={`font-medium ${
-                            (notification?.event_type || notification?.event) === 'new' ? 'text-green-600 dark:text-green-400' :
-                            (notification?.event_type || notification?.event) === 'upgraded' ? 'text-blue-600 dark:text-blue-400' :
-                            (notification?.event_type || notification?.event) === 'deleted' ? 'text-red-600 dark:text-red-400' :
-                            'text-gray-600 dark:text-gray-400'
-                          }`}>
-                            {(notification?.event_type || notification?.event) === 'new' ? 'Added to Library' :
-                             (notification?.event_type || notification?.event) === 'upgraded' ? 'Quality Upgraded' :
-                             (notification?.event_type || notification?.event) === 'deleted' ? 'Removed from Library' :
-                             notification?.event_type || notification?.event}
-                          </span>
-                        </div>
-                        <div className="text-gray-500 dark:text-gray-400">
-                          {new Date(notification?.created_at || notification?.timestamp).toLocaleString()}
-                        </div>
-                      </div>
-                      
-                      {/* Discord Channel and Processing Time */}
-                      <div className="flex items-center justify-between text-sm">
-                        <div className="text-gray-500 dark:text-gray-400">
-                          {notification?.discord_webhook && (
-                            <>
-                              <span>Channel: </span>
-                              <span className="font-medium text-gray-700 dark:text-gray-300">
-                                {notification.discord_webhook.includes('movies') ? '🎬 Movies' :
-                                 notification.discord_webhook.includes('tv') ? '📺 TV Shows' :
-                                 notification.discord_webhook.includes('music') ? '🎵 Music' :
-                                 '📢 Default'}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        {notification?.processing_time_ms && (
-                          <div className="text-gray-500 dark:text-gray-400">
-                            <span>Processing: </span>
-                            <span className={`font-medium ${
-                              notification.processing_time_ms > 1000 ? 'text-yellow-600 dark:text-yellow-400' : 'text-gray-700 dark:text-gray-300'
-                            }`}>
-                              {notification.processing_time_ms}ms
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                      
-                      {/* Status */}
-                      {notification?.status && (
-                        <div className="flex items-center justify-between text-sm">
-                          <div className="text-gray-500 dark:text-gray-400">
-                            <span>Status: </span>
-                            <span className={`font-medium ${
-                              notification.status === 'sent' || notification.status === 'success' ? 'text-green-600 dark:text-green-400' :
-                              notification.status === 'failed' ? 'text-red-600 dark:text-red-400' :
-                              'text-yellow-600 dark:text-yellow-400'
-                            }`}>
-                              {notification.status === 'sent' || notification.status === 'success' ? '✓ Sent' :
-                               notification.status === 'failed' ? '✗ Failed' :
-                               notification.status}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-                      
-                      {/* Error message if failed */}
-                      {notification?.status === 'failed' && notification?.error_message && (
-                        <div className="mt-2 p-2 bg-red-50 dark:bg-red-900/20 rounded-md">
-                          <p className="text-sm text-red-700 dark:text-red-300">
-                            <span className="font-medium">Error: </span>
-                            {notification.error_message}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <NotificationFooter notification={notification} />
                 </div>
               </Dialog.Panel>
             </Transition.Child>

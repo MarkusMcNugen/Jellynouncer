@@ -1,14 +1,17 @@
 """An OMDb request runs off the event loop: while the synchronous omdb library waits on the network, other
 coroutines keep running."""
 import asyncio
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from tmdbv3api.exceptions import TMDbException
 
 from jellynouncer.config_models import JellyfinConfig, MetadataServicesConfig, TVDBConfig
 from jellynouncer.jellyfin_api import JellyfinAPI
+from jellynouncer.media_models import MediaItem
 from jellynouncer.metadata_omdb import OMDbAPI
 from jellynouncer import metadata_services, metadata_tvdb
 from jellynouncer.metadata_services import MetadataService
@@ -79,6 +82,27 @@ async def test_tvdb_waits_out_a_short_rate_limit_and_not_a_long_one(monkeypatch,
     assert slept == waits
 
 
+@pytest.mark.parametrize("client, method, fetch, answer", [
+    ("omdb_client", "get_metadata_for_item", "_fetch_omdb_metadata",
+     SimpleNamespace(imdb_id="tt2", plot=None, ratings=None, ratings_dict=None)),
+    ("tvdb_client", "get_episode_metadata", "_fetch_tvdb_metadata", SimpleNamespace(tvdb_id=2, overview=None)),
+    ("tmdb_client", "get_metadata_for_item", "_fetch_tmdb_metadata", SimpleNamespace(tmdb_id=2, overview=None)),
+])
+async def test_an_answer_without_a_plot_overview_or_ratings_is_kept_and_logs_no_error(caplog, client, method, fetch,
+                                                                                       answer):
+    service = MetadataService(MetadataServicesConfig())
+
+    async def answered(*_):
+        return answer
+
+    setattr(service, client, SimpleNamespace(**{method: answered}))
+    caplog.set_level(logging.DEBUG)
+    episode = MediaItem(item_id="e1", name="Pilot", item_type="Episode", tvdb_id="2", imdb_id="tt2")
+
+    assert await getattr(service, fetch)(episode) is answer
+    assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
 def test_cached_ratings_expire_after_cache_duration_hours(monkeypatch):
     service = MetadataService(MetadataServicesConfig(cache_duration_hours=1))
     now = [1000.0]
@@ -116,6 +140,7 @@ async def test_jellyfin_sees_the_configured_client_and_device(monkeypatch):
     class Client:
         def __init__(self):
             self.config = Configuration()
+            self.auth = SimpleNamespace(revoke_token=lambda: None)
             server = {"ServerName": "Home", "Version": "10.10.7"}
             self.jellyfin = SimpleNamespace(try_server=lambda: server, get_system_info=lambda: server)
 
@@ -169,6 +194,61 @@ async def test_a_tmdb_request_does_not_hold_the_event_loop(monkeypatch):
     response, _ = await asyncio.gather(api._make_request(details, 949), another_coroutine())
 
     assert response is not None and loop_ran.is_set()
+
+
+def test_a_title_tmdb_does_not_have_is_no_error_and_is_not_asked_again(monkeypatch, caplog):
+    # tmdbv3api writes TMDB_API_KEY into the environment; registered here so it is removed afterwards
+    monkeypatch.setenv("TMDB_API_KEY", "unset")
+    monkeypatch.delenv("TMDB_API_KEY")
+    api = TMDbAPI(api_key="key", enabled=True)
+    api.enabled = True
+    calls = []
+
+    def missing(tmdb_id):
+        calls.append(tmdb_id)
+        raise TMDbException("The resource you requested could not be found.")
+
+    def refused(tmdb_id):
+        calls.append(tmdb_id)
+        raise TMDbException("Invalid API key: You must be granted a valid key.")
+
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    missing_answer = api._request_now(missing, 1)
+    quiet = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    refused_answer = api._request_now(refused, 2)
+
+    assert missing_answer is None and refused_answer is None
+    assert calls == [1, 2, 2]
+    assert quiet == []
+    assert [record.levelname for record in caplog.records if record.levelno >= logging.WARNING] == ["WARNING", "ERROR"]
+
+
+@pytest.mark.parametrize("lookup", ["get_series_metadata", "get_season_metadata", "get_episode_metadata"])
+async def test_a_title_tvdb_does_not_have_logs_no_warning(caplog, lookup):
+    tvdb = signed_in_tvdb("token", TVDBAnswer(404))
+    caplog.set_level(logging.DEBUG)
+
+    assert await getattr(tvdb, lookup)(11157871) is None
+    assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
+async def test_an_episode_tmdb_does_not_have_logs_no_warning(monkeypatch, caplog):
+    # tmdbv3api writes TMDB_API_KEY into the environment; registered here so it is removed afterwards
+    monkeypatch.setenv("TMDB_API_KEY", "unset")
+    monkeypatch.delenv("TMDB_API_KEY")
+    api = TMDbAPI(api_key="key", enabled=True)
+    api.enabled = True
+
+    async def nothing(item):
+        return None
+
+    api._get_episode_metadata = nothing
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+
+    assert await api.get_metadata_for_item(MediaItem(item_id="e1", name="Pilot", item_type="Episode")) is None
+    assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
 
 
 async def test_an_omdb_request_does_not_hold_the_event_loop():

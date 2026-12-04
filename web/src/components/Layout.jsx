@@ -5,16 +5,19 @@ import ConnectionStatus from './ConnectionStatus';
 import DarkModeToggle from './DarkModeToggle';
 import AuthSetup from './AuthSetup';
 import PasswordReset from './PasswordReset';
-import { IconDuotone, IconLight } from './FontAwesomeIcon';
+import { IconDuotone } from './FontAwesomeIcon';
 import logger from '../services/logger';
 import packageJson from '../../package.json';
+
+// The year the page was loaded in, for the footer's copyright line
+const CURRENT_YEAR = new Date().getFullYear();
 
 const Layout = () => {
   logger.info('[Layout] Component initialization started');
   
   const location = useLocation();
   const navigate = useNavigate();
-  const { isAuthenticated, logout, user, authRequired } = useAuthStore();
+  const { isAuthenticated, logout, user, authRequired, canChange } = useAuthStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showAuthSetup, setShowAuthSetup] = useState(false);
   const [showPasswordReset, setShowPasswordReset] = useState(false);
@@ -34,6 +37,7 @@ const Layout = () => {
     { name: 'Overview', href: '/', icon: 'house', style: 'duotone' },
     { name: 'Configuration', href: '/config', icon: 'gears', style: 'duotone' },
     { name: 'Templates', href: '/templates', icon: 'file-code', style: 'duotone' },
+    { name: 'History', href: '/notifications', icon: 'clock-rotate-left', style: 'duotone' },
     { name: 'Backups', href: '/backups', icon: 'database', style: 'duotone' },
     { name: 'Logs', href: '/logs', icon: 'magnifying-glass-plus', style: 'duotone' },
   ];
@@ -61,24 +65,17 @@ const Layout = () => {
       username: user?.username
     });
     logout();
-    navigate('/login');
-    logger.debug('[Layout] Redirected to login page');
+    navigate('/');
+    logger.debug('[Layout] Signed out');
   };
 
-  const isActive = (path) => {
-    const active = location.pathname === path;
-    return active;
-  };
-  
-  // These handlers were removed as they're not being used
-  // Navigation clicks are handled directly in onClick props
-  // Modal toggles are handled with setShowAuthSetup/setShowPasswordReset directly
+  const isActive = (path) => location.pathname === path;
 
   return (
     <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
       {/* Mobile sidebar */}
       <div className={`fixed inset-0 z-50 lg:hidden ${sidebarOpen ? '' : 'hidden'}`}>
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-75" onClick={() => setSidebarOpen(false)} />
+        <div className="fixed inset-0 bg-gray-600/75" onClick={() => setSidebarOpen(false)} />
         <nav className="fixed top-0 left-0 bottom-0 flex flex-col w-64 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700">
           <div className="flex items-center justify-between h-16 px-4 border-b border-gray-200 dark:border-gray-700">
             <div className="flex items-center">
@@ -91,7 +88,7 @@ const Layout = () => {
               onClick={() => setSidebarOpen(false)}
               className="text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-300"
             >
-              <IconLight icon="xmark" size="lg" />
+              <IconDuotone icon="xmark" size="lg" />
             </button>
           </div>
           
@@ -120,10 +117,12 @@ const Layout = () => {
             <div className="flex items-center">
               <div className="flex-1">
                 <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  {user?.username || (authRequired ? 'User' : 'Admin (No Auth)')}
+                  {authRequired ? (user?.username || 'Signed in') : 'Sign-in is off'}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {user?.email || (authRequired ? 'user@example.com' : 'Authentication Disabled')}
+                  {authRequired
+                    ? (canChange ? (user?.email || '') : 'This account can view but not change anything')
+                    : 'Anyone who can open this page can change settings'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -131,7 +130,7 @@ const Layout = () => {
                   <button
                     onClick={() => setShowAuthSetup(true)}
                     className="p-2 text-yellow-500 hover:text-yellow-600 dark:text-yellow-400 dark:hover:text-yellow-300"
-                    title="Enable Authentication"
+                    title="Turn on sign-in"
                   >
                     <IconDuotone icon="triangle-exclamation" size="sm" />
                   </button>
@@ -141,14 +140,14 @@ const Layout = () => {
                     <button
                       onClick={() => setShowPasswordReset(true)}
                       className="p-2 text-blue-500 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300"
-                      title="Change Password"
+                      title="Change password"
                     >
                       <IconDuotone icon="key" size="sm" />
                     </button>
                     <button
                       onClick={handleLogout}
                       className="p-2 text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-300"
-                      title="Logout"
+                      title="Sign out"
                     >
                       <IconDuotone icon="right-from-bracket" size="sm" />
                     </button>
@@ -194,10 +193,12 @@ const Layout = () => {
             <div className="flex items-center">
               <div className="flex-1">
                 <p className="text-sm font-medium text-gray-900 dark:text-white">
-                  {user?.username || (authRequired ? 'User' : 'Admin (No Auth)')}
+                  {authRequired ? (user?.username || 'Signed in') : 'Sign-in is off'}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  {user?.email || (authRequired ? 'user@example.com' : 'Authentication Disabled')}
+                  {authRequired
+                    ? (canChange ? (user?.email || '') : 'This account can view but not change anything')
+                    : 'Anyone who can open this page can change settings'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -205,7 +206,7 @@ const Layout = () => {
                   <button
                     onClick={() => setShowAuthSetup(true)}
                     className="p-2 text-yellow-500 hover:text-yellow-600 dark:text-yellow-400 dark:hover:text-yellow-300"
-                    title="Enable Authentication"
+                    title="Turn on sign-in"
                   >
                     <IconDuotone icon="triangle-exclamation" size="sm" />
                   </button>
@@ -215,14 +216,14 @@ const Layout = () => {
                     <button
                       onClick={() => setShowPasswordReset(true)}
                       className="p-2 text-blue-500 hover:text-blue-600 dark:text-blue-400 dark:hover:text-blue-300"
-                      title="Change Password"
+                      title="Change password"
                     >
                       <IconDuotone icon="key" size="sm" />
                     </button>
                     <button
                       onClick={handleLogout}
                       className="p-2 text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-300"
-                      title="Logout"
+                      title="Sign out"
                     >
                       <IconDuotone icon="right-from-bracket" size="sm" />
                     </button>
@@ -242,7 +243,7 @@ const Layout = () => {
             onClick={() => setSidebarOpen(true)}
             className="text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:hover:text-gray-300"
           >
-            <IconLight icon="bars" size="lg" />
+            <IconDuotone icon="bars" size="lg" />
           </button>
           <span className="ml-4 text-xl font-semibold text-gray-900 dark:text-white">
             Jellynouncer
@@ -264,7 +265,7 @@ const Layout = () => {
             <div className="flex flex-col sm:flex-row justify-between items-center space-y-2 sm:space-y-0">
               <div className="flex items-center space-x-4">
                 <p className="text-sm text-gray-500 dark:text-gray-400">
-                  © 2024 Jellynouncer - Made with ☕ by Mark Newton
+                  © {CURRENT_YEAR} Jellynouncer by Mark Newton
                 </p>
                 <p className="text-sm text-gray-500 dark:text-gray-400">
                   Version {packageJson.version}

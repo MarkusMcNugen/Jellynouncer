@@ -1,6 +1,10 @@
 """Log lines keep the traceback of an exception logged with exc_info, label their time with the zone's abbreviation
-at that moment, and only the process that owns the shared log file rotates it. setup_logging reconfigures the
-process's loggers, so each check runs in a child interpreter."""
+at that moment, and carry no console color codes into a log file, and only the process that owns the shared log file
+rotates it; setting up colored logging writes no warning or error. A web component's lines go to the web log and not
+the main log, the web interface's process writes every component's lines there once, and every logger is named under
+jellynouncer, where the handlers are. setup_logging reconfigures the process's loggers, so each check that sets
+logging up runs in a child interpreter."""
+import ast
 import os
 import subprocess
 import sys
@@ -28,6 +32,76 @@ def test_a_logged_exception_keeps_its_traceback(tmp_path):
 
     text = (tmp_path / "jellynouncer.log").read_text(encoding="utf-8")
     assert "it failed" in text and "Traceback" in text and "ValueError: the cause" in text
+
+
+def test_console_colors_in_a_message_stay_out_of_the_log_files(tmp_path):
+    run("import sys\n"
+        "from jellynouncer.utils import get_web_logger, setup_logging, setup_web_logging\n"
+        "setup_logging('INFO', sys.argv[1]).info('\\x1b[38;2;0;255;0mSync Complete: 4 items\\x1b[0m')\n"
+        "setup_web_logging('INFO', sys.argv[1])\n"
+        "get_web_logger().info('\\x1b[32mweb line\\x1b[0m')\n",
+        tmp_path)
+
+    main_log = (tmp_path / "jellynouncer.log").read_text(encoding="utf-8")
+    web_log = (tmp_path / "jellynouncer-web.log").read_text(encoding="utf-8")
+    assert "] Sync Complete: 4 items" in main_log and "] web line" in web_log, (main_log, web_log)
+    assert "\x1b" not in main_log and "\x1b" not in web_log
+
+
+def test_a_web_component_logs_to_the_web_log_and_not_the_main_log(tmp_path):
+    run("import sys\n"
+        "from jellynouncer.utils import get_web_logger, setup_logging, setup_web_logging\n"
+        "setup_logging('INFO', sys.argv[1])\n"
+        "setup_web_logging('INFO', sys.argv[1])\n"
+        "logger = get_web_logger('jellynouncer.web_api')\n"
+        "logger.info('a request was answered')\n"
+        "logger.warning('a request was refused')\n",
+        tmp_path)
+
+    main_log = (tmp_path / "jellynouncer.log").read_text(encoding="utf-8")
+    web_log = (tmp_path / "jellynouncer-web.log").read_text(encoding="utf-8")
+    assert "[INFO][jellynouncer.web_api] a request was answered" in web_log, web_log
+    assert "[WARNING][jellynouncer.web_api] a request was refused" in web_log, web_log
+    assert "a request was" not in main_log, main_log
+
+
+def test_the_web_process_writes_every_components_lines_to_the_web_log_once(tmp_path):
+    run("import logging, sys\n"
+        "from jellynouncer.utils import get_logger, get_web_logger, setup_web_logging\n"
+        "made_before = get_logger('jellynouncer.ssl')\n"
+        "setup_web_logging('INFO', sys.argv[1], every_component=True)\n"
+        "made_before.info('certificate loaded')\n"
+        "get_logger('jellynouncer.backup').info('backup made')\n"
+        "logging.getLogger('jellynouncer.security').warning('request refused')\n"
+        "get_web_logger('jellynouncer.web_api').info('request answered')\n",
+        tmp_path)
+
+    web_log = (tmp_path / "jellynouncer-web.log").read_text(encoding="utf-8")
+    for line in ("[INFO][jellynouncer.ssl] certificate loaded", "[INFO][jellynouncer.backup] backup made",
+                 "[WARNING][jellynouncer.security] request refused", "[INFO][jellynouncer.web_api] request answered"):
+        assert web_log.count(line) == 1, (line, web_log)
+    assert not (tmp_path / "jellynouncer.log").exists()
+
+
+# The calls that name a logger, and the other libraries whose loggers are configured here but never written to
+LOGGER_FACTORIES = {"get_logger", "get_web_logger", "getLogger"}
+OTHER_LIBRARIES = ("uvicorn",)
+
+
+def test_every_logger_is_named_under_jellynouncer():
+    """Only jellynouncer and the loggers under it have handlers: a logger named outside it drops its information
+    lines, and its warnings reach standard error without a time, level or component."""
+    names = []
+    for path in [ROOT / "main.py", *sorted((ROOT / "jellynouncer").rglob("*.py"))]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and getattr(node.func, "id", getattr(node.func, "attr", None)) in LOGGER_FACTORIES):
+                names.append((path.name, node.args[0].value))
+
+    assert len(names) > 20, names
+    assert [(file, name) for file, name in names
+            if not name.startswith("jellynouncer") and not name.startswith(OTHER_LIBRARIES)] == []
 
 
 def test_the_zone_label_follows_daylight_saving_time(tmp_path):
@@ -65,3 +139,14 @@ def test_a_process_that_does_not_own_the_log_file_does_not_rotate_it(tmp_path):
               tmp_path)
 
     assert "WatchedFileHandler" in out and "RotatingFileHandler" not in out, out
+
+
+def test_setting_up_colored_logging_writes_no_warning_or_error(tmp_path):
+    run("import sys\n"
+        "from jellynouncer.utils import setup_logging\n"
+        "setup_logging('DEBUG', sys.argv[1])\n",
+        tmp_path, FORCE_COLOR="1", NO_COLOR="")
+
+    text = (tmp_path / "jellynouncer.log").read_text(encoding="utf-8")
+    assert "colored by level" in text, text
+    assert "][WARNING][" not in text and "][ERROR][" not in text, text

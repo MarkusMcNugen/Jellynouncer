@@ -1,7 +1,9 @@
 """The launcher stops both services and exits 1 when one dies on its own, shuts down without an error when a stop
-signal ended a service, and starts the webhook service on the port its configuration names."""
+signal ended a service, starts each service in a process a stop signal ends by its default action, from arguments
+every start method can pickle, and starts the webhook service on the port its configuration names."""
 import json
 import logging
+import pickle
 import signal
 from pathlib import Path
 
@@ -11,7 +13,8 @@ import main
 from jellynouncer import webhook_api
 
 ROOT = Path(__file__).resolve().parent.parent
-ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "DISCORD_WEBHOOK_URL", "PORT")
+ENV_OVERRIDES = ("JELLYFIN_SERVER_URL", "JELLYFIN_API_KEY", "JELLYFIN_USER_ID", "JELLYFIN_PUBLIC_URL",
+                 "DISCORD_WEBHOOK_URL", "PORT")
 
 
 @pytest.fixture
@@ -78,3 +81,45 @@ def test_a_service_ended_by_a_stop_signal_is_a_shutdown_not_a_crash():
     service.supervise()
 
     assert service.shutdowns == 1
+
+
+def test_a_service_process_stops_by_the_signal_alone_before_its_service_starts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(main.signal, "signal", lambda signum, handler: calls.append((signum, handler)))
+    monkeypatch.setitem(main.SERVICES, "webhook", lambda level, directory: calls.append(("webhook", level, directory)))
+
+    main.run_as_service_process("webhook", "INFO", "/app/logs")
+
+    assert calls == [(signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.SIG_DFL),
+                     ("webhook", "INFO", "/app/logs")]
+
+
+def test_both_services_start_in_processes_that_stop_by_the_signal_alone(config_with_port, monkeypatch):
+    started = []
+
+    class RecordingProcess:
+        def __init__(self, target, args=()):
+            self.target, self.args = target, args
+
+        def start(self):
+            started.append((self.target, self.args))
+
+    load = main.ConfigurationValidator.load_and_validate_config
+    monkeypatch.setenv("JELLYNOUNCER_RUN_MODE", "all")
+    monkeypatch.setattr(main.ConfigurationValidator, "load_and_validate_config",
+                        lambda self: load(self, config_with_port))
+    monkeypatch.setattr(main, "setup_logging", lambda *args, **options: None)
+    monkeypatch.setattr(main, "log_jellynouncer_startup", lambda: None)
+    # The upgrade backup is not run, so no event loop replaces the one this test's thread has
+    monkeypatch.setattr(main.asyncio, "run", lambda coroutine: coroutine.close())
+    monkeypatch.setattr(main.signal, "signal", lambda signum, handler: None)
+    monkeypatch.setattr(main, "Process", RecordingProcess)
+    monkeypatch.setattr(main.ServiceLauncher, "supervise", lambda self: None)
+
+    main.ServiceLauncher().run()
+
+    assert [(target, args[0]) for target, args in started] == [(main.run_as_service_process, "webhook"),
+                                                                (main.run_as_service_process, "web")]
+    # forkserver, Linux's default start method, and spawn pickle the target and its arguments for the new process
+    for target, args in started:
+        assert pickle.loads(pickle.dumps((target, args))) == (target, args)

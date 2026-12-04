@@ -3,6 +3,7 @@
     "server_url": null,
     "api_key": null,
     "user_id": null,
+    "public_url": null,
     "client_name": "Jellynouncer-Discord-Webhook",
     "client_version": "1.0.0",
     "device_name": "jellynouncer-webhook-service",
@@ -23,11 +24,16 @@
       "api_key": null,
       "subscriber_pin": null
     },
+    "mdblist": {
+      "enabled": false,
+      "api_key": null
+    },
     "cache_duration_hours": 168,
     "tvdb_cache_ttl_hours": 24,
     "request_timeout_seconds": 10,
     "retry_attempts": 3,
-    "rate_limit_wait_seconds": 60
+    "rate_limit_wait_seconds": 60,
+    "wikidata_links": true
   },
   "discord": {
     "webhooks": {
@@ -76,7 +82,10 @@
   "database": {
     "path": "/app/data/jellyfin_items.db",
     "wal_mode": true,
-    "vacuum_interval_hours": 24
+    "vacuum_interval_hours": 24,
+    "deleted_item_retention_days": 7,
+    "sync_interval_minutes": 10,
+    "full_sync_hour": 3
   },
   "templates": {
     "directory": "/app/templates",
@@ -105,10 +114,14 @@
       "resolution_upgrade": 16766720,
       "codec_upgrade": 16747520,
       "audio_upgrade": 9662683,
-      "hdr_upgrade": 16716947
+      "hdr_upgrade": 16716947,
+      "deleted_item": 16711680
     },
     "filter_renames": true,
-    "filter_deletes": true
+    "filter_deletes": true,
+    "deletion_wait_minutes": 60,
+    "resolution_names": "jellyfin",
+    "deletion_file": "name"
   },
   "server": {
     "port": 1984,

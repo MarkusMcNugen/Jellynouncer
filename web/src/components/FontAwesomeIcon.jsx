@@ -2,8 +2,8 @@
 
 /**
  * Font Awesome Free Icon Component
- * 
- * Uses Font Awesome Free 6 icons
+ *
+ * Renders an icon from the Font Awesome Free stylesheet index.html loads
  * Supports: solid, regular, brands styles
  * 
  * @param {string} icon - Icon name (e.g., 'home', 'server', 'bell')
@@ -53,8 +53,7 @@ export const IconSolid = (props) => <FontAwesomeIcon {...props} style="solid" />
 export const IconRegular = (props) => <FontAwesomeIcon {...props} style="regular" />;
 export const IconBrands = (props) => <FontAwesomeIcon {...props} style="brands" />;
 
-// For backward compatibility with components expecting duotone/light
-// These will use solid as fallback
+// Duotone and light are Font Awesome Pro styles; these render the free solid and regular icons
 export const IconDuotone = (props) => <FontAwesomeIcon {...props} style="solid" className={`${props.className || ''} opacity-90`} />;
 export const IconLight = (props) => <FontAwesomeIcon {...props} style="regular" />;
 

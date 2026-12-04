@@ -36,7 +36,7 @@ import asyncio
 import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from contextlib import asynccontextmanager
 
 # Third-party imports
@@ -44,9 +44,11 @@ from fastapi import FastAPI, HTTPException, Depends, Security, status, Request, 
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
-from pydantic import BaseModel, Field, field_validator, ValidationError
+from pydantic import BaseModel, Field, field_validator, model_validator, ValidationError
 import aiohttp
 import jwt
 from cryptography import x509
@@ -55,15 +57,17 @@ from cryptography.hazmat.primitives import serialization
 from jellynouncer import __version__
 from jellynouncer.backup_manager import BackupManager, backup_paths
 from jellynouncer.config_models import (
-    ConfigurationValidator, HIDDEN, data_directory, drop_retired_settings, is_discord_webhook_url, is_placeholder,
-    logging_settings, secret_slots, validation_error_summary
+    ConfigurationValidator, HIDDEN, data_directory, drop_retired_settings, environment_overrides,
+    is_discord_webhook_url, is_placeholder, logging_settings, secret_slots, validation_error_summary
 )
 from jellynouncer.database_manager import DatabaseManager
+from jellynouncer.discord_services import FORUM_THREAD_REQUIRED, discord_error_code, forum_post
 from jellynouncer.jellyfin_api import JellyfinAPI
-from jellynouncer.security_middleware import proxy_settings, setup_security_middleware
+from jellynouncer.security_middleware import (BodyLimitMiddleware, LocalUntilSignInMiddleware, setup_security_middleware,
+                                               uvicorn_settings)
 from jellynouncer.ssl_manager import SSLManager, key_for_certificate, web_listener, write_private
 from jellynouncer.sync_progress import sync_rate
-from jellynouncer.utils import get_web_logger, setup_web_logging
+from jellynouncer.utils import ANSI_ESCAPE, get_client_logger, get_web_logger, setup_web_logging
 from jellynouncer.web_database import WebDatabaseManager, web_database_path
 from jellynouncer.webhook_service import WebhookService
 
@@ -71,6 +75,7 @@ from jellynouncer.jwt_secret import jwt_secret
 from jellynouncer.template_files import (
     create_template_environment,
     restore_default_template as restore_shipped_template,
+    shipped_template_names,
     template_path,
 )
 
@@ -129,6 +134,20 @@ logger = get_web_logger("jellynouncer.web_api")
 
 # ==================== Pydantic Models ====================
 
+# Set to 1, true, yes or on, turns sign-in off at every start, so an owner who forgot the password can set a new one
+RESET_SIGN_IN_VARIABLE = "JELLYNOUNCER_RESET_SIGN_IN"
+
+
+def environment_flag(name: str) -> bool:
+    """Whether the environment variable is set to 1, true, yes or on, in any case."""
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class PasswordReset(BaseModel):
+    """A new password for the account, set while sign-in is off"""
+    new_password: str = Field(..., min_length=8)
+
+
 class UserCreate(BaseModel):
     """Model for user creation request"""
     username: str = Field(..., min_length=3, max_length=50)
@@ -141,6 +160,11 @@ class UserCreate(BaseModel):
         if not v.replace('_', '').replace('-', '').isalnum():
             raise ValueError('Username must be alphanumeric with optional _ or -')
         return v
+
+
+class AccountCreate(UserCreate):
+    """Another account: is_admin makes one that may change things, and without it the account can only view"""
+    is_admin: bool = False
 
 
 class UserLogin(BaseModel):
@@ -168,20 +192,9 @@ class PasswordChange(BaseModel):
     new_password: str = Field(..., min_length=8)
 
 
-class QueueStats(BaseModel):
-    """Model for queue statistics"""
-    pending: int = 0
-    processing: int = 0
-    completed: int = 0
-    failed: int = 0
-    processing_rate: float = 0
-
-
 class SystemHealth(BaseModel):
     """Model for system health information"""
-    webhook_service: str = "stopped"
     database: str = "disconnected"
-    last_sync: Optional[str] = None
     database_size_mb: float = 0
     uptime_hours: float = 0
     cpu_usage: float = 0
@@ -189,20 +202,18 @@ class SystemHealth(BaseModel):
     disk_usage: float = 0
 
 
-class DiscordWebhookStatus(BaseModel):
-    """Model for Discord webhook status"""
-    configured: bool = False
-    last_used: Optional[str] = None
-    messages_sent: int = 0
-
-
 class RecentNotification(BaseModel):
-    """Model for recent notification entry"""
+    """One notification-history row as the overview lists it; id is the Jellyfin item id"""
     id: Optional[str] = None
     name: str = "Unknown"
     type: Optional[str] = None
     event: Optional[str] = None
+    status: Optional[str] = None
+    discord_webhook: Optional[str] = None
+    error_message: Optional[str] = None
+    processing_time_ms: Optional[int] = None
     timestamp: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
 
 
 class SyncedItems(BaseModel):
@@ -211,7 +222,9 @@ class SyncedItems(BaseModel):
     by_type: Dict[str, int] = {}
     database_size_mb: float = 0
     last_sync_time: Optional[str] = None
+    # The kind of the last pass: "full" or "changes"
     sync_type: Optional[str] = None
+    last_full_check: Optional[str] = None
     recent_additions: int = 0
     # Sync progress fields
     is_syncing: bool = False
@@ -253,10 +266,7 @@ class OverviewStats(BaseModel):
     """Model for overview statistics response"""
     total_items: int = 0
     items_today: int = 0
-    items_week: int = 0
-    discord_webhooks: Dict[str, DiscordWebhookStatus] = {}
     recent_notifications: List[RecentNotification] = []
-    queue_stats: QueueStats = QueueStats()
     system_health: SystemHealth = SystemHealth()
     jellyfin_stats: Optional[Dict[str, Any]] = None
     historical_stats: Optional[HistoricalStats] = None
@@ -289,8 +299,51 @@ class LogQuery(BaseModel):
     search: Optional[str] = None
 
 
+# The first line of a log entry: [time][level][component] message
+LOG_ENTRY_START = re.compile(r'^\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\]\s*(.*)')
+
+
+def log_entry_matches(query: LogQuery, level: str, component: str, message: str) -> bool:
+    """Whether a log entry passes the query's filters, all ignoring case, as the Logs page filters: level is the
+    entry's level, component is part of its component, and search is part of its component or of its message, the
+    lines that continue it included."""
+    if query.level and level.upper() != query.level.upper():
+        return False
+    if query.component and query.component.lower() not in component.lower():
+        return False
+    search = (query.search or "").lower()
+    return not search or search in component.lower() or search in message.lower()
+
+
+def raw_log_entries(lines: List[str]) -> List[List[str]]:
+    """Log lines grouped into entries: a line that starts with [time][level][component] begins one, and the lines
+    after it that begin none, such as a traceback's, continue it. Lines before the first such line form an entry of
+    their own, with no level or component."""
+    entries: List[List[str]] = []
+    for line in lines:
+        if LOG_ENTRY_START.match(line) or not entries:
+            entries.append([line])
+        else:
+            entries[-1].append(line)
+    return entries
+
+
+def raw_entry_matches(query: LogQuery, entry: List[str]) -> bool:
+    """Whether a log entry, given as its lines, passes the query's filters."""
+    start = LOG_ENTRY_START.match(entry[0])
+    if start is None:
+        return log_entry_matches(query, "", "", "".join(entry))
+    return log_entry_matches(query, start.group(2), start.group(3), "\n".join([start.group(4)] + entry[1:]))
+
+
+# A page's report of its log lines holds at most CLIENT_LOG_ENTRIES entries, each at most CLIENT_LOG_ENTRY_BYTES
+# serialized; the page cuts what it sends to fit
+CLIENT_LOG_ENTRIES = 100
+CLIENT_LOG_ENTRY_BYTES = 8192
+
+
 class ClientLogEntry(BaseModel):
-    """Model for individual client log entry"""
+    """One line a page sends, at most CLIENT_LOG_ENTRY_BYTES serialized"""
     timestamp: str
     level: str
     sessionId: str
@@ -299,12 +352,19 @@ class ClientLogEntry(BaseModel):
     metadata: Optional[Dict[str, Any]] = {}
     userAgent: Optional[str] = None
 
+    @model_validator(mode="after")
+    def within_size(self) -> "ClientLogEntry":
+        size = len(json.dumps(self.model_dump(), ensure_ascii=False).encode())
+        if size > CLIENT_LOG_ENTRY_BYTES:
+            raise ValueError(f"A log entry is {size} bytes serialized, over {CLIENT_LOG_ENTRY_BYTES}")
+        return self
+
 
 class ClientLogBatch(BaseModel):
-    """Model for batch of client logs"""
-    logs: List[ClientLogEntry]
-    sessionId: str
-    timestamp: str
+    """A page's report of its log lines, at most CLIENT_LOG_ENTRIES entries"""
+    logs: List[ClientLogEntry] = Field(max_length=CLIENT_LOG_ENTRIES)
+    sessionId: str = Field(max_length=256)
+    timestamp: str = Field(max_length=64)
 
 
 # ==================== Authentication ====================
@@ -460,6 +520,13 @@ async def check_auth_required(user: Optional[Dict[str, Any]] = Depends(get_curre
                     detail="Authentication required",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
+            # A token outlives a removed account by up to its lifetime; the account must still be there
+            if not await web_service.web_db.get_active_username(user.get("user_id")):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="This account no longer exists",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
             return user
         
         return user
@@ -468,6 +535,29 @@ async def check_auth_required(user: Optional[Dict[str, Any]] = Depends(get_curre
     except Exception as e:
         logger.error(f"Could not check authentication: {type(e).__name__}: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Security settings unavailable")
+
+
+async def may_change(user: Optional[Dict[str, Any]]) -> bool:
+    """Whether a request may change things: always while sign-in is off, when anyone may, and otherwise only for an
+    admin account, looked up on every request so a changed role counts at once."""
+    settings = await web_service.web_db.get_security_settings()
+    if not settings.get("auth_enabled", False):
+        return True
+    return user is not None and await web_service.web_db.is_admin_account(user.get("user_id"))
+
+
+async def check_admin_required(user: Optional[Dict[str, Any]] = Depends(check_auth_required)) -> Optional[Dict[str, Any]]:
+    """check_auth_required for a route that changes something: a view-only account is refused with 403. Answers 503,
+    as that check does, when the security settings cannot be read."""
+    try:
+        allowed = await may_change(user)
+    except Exception as e:
+        logger.error(f"Could not check the account's role: {type(e).__name__}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Security settings unavailable")
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This account can view but not change anything")
+    return user
 
 
 async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_current_user_optional)) -> Optional[Dict[str, Any]]:
@@ -530,6 +620,15 @@ async def check_webhook_key_auth(user: Optional[Dict[str, Any]] = Depends(get_cu
         )
 
 
+async def check_webhook_key_change(user: Optional[Dict[str, Any]] = Depends(check_webhook_key_auth)) -> Optional[Dict[str, Any]]:
+    """check_webhook_key_auth for creating or revoking a key: a signed-in view-only account is refused with 403, while
+    the setup flow, before any account exists, stays open as that check leaves it."""
+    if user is not None and not await may_change(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This account can view but not change anything")
+    return user
+
+
 # ==================== Service Manager ====================
 
 class WebInterfaceService:
@@ -562,7 +661,12 @@ class WebInterfaceService:
         data_dir = Path(self.config.server.data_dir)
         self.web_db = WebDatabaseManager(web_database_path(data_dir))
         await self.web_db.initialize()
-        self.jwt_secret_key = jwt_secret(data_dir)
+        if environment_flag(RESET_SIGN_IN_VARIABLE):
+            settings = await self.web_db.get_security_settings()
+            await self.web_db.update_security_settings(False, settings.get("require_webhook_auth", False))
+            self.logger.warning(f"Sign-in is off because {RESET_SIGN_IN_VARIABLE} is set: set a new password in the "
+                                "Turn on sign-in window, turn sign-in on, then remove the variable")
+        self.jwt_secret_key = jwt_secret(data_dir, self.logger)
         self.ssl_manager = SSLManager(str(web_database_path(data_dir)), cert_dir=data_dir / "ssl")
         await self.ssl_manager.initialize()
 
@@ -759,21 +863,9 @@ class WebInterfaceService:
         stats = {
             "total_items": 0,
             "items_today": 0,
-            "items_week": 0,
-            "discord_webhooks": {},
             "recent_notifications": [],
-            "queue_stats": {
-                "pending": 0,
-                "processing": 0,
-                "completed": 0,
-                "failed": 0,
-                "processing_rate": 0
-            },
             "system_health": {
-                "webhook_service": "running" if self.webhook_service else "stopped",
-                "jellyfin_connection": "connected" if self.jellyfin else "disconnected",
                 "database": "connected",
-                "last_sync": None,
                 "database_size_mb": 0,
                 "uptime_hours": 0,
                 "cpu_usage": 0,
@@ -798,6 +890,7 @@ class WebInterfaceService:
                 "renames_filtered": 0,
                 "deletes_filtered": 0,
                 "mass_renames_caught": 0,
+                "library_items_filtered": 0,
                 "metadata_only": 0
             },
             "channel_routing": {
@@ -881,7 +974,6 @@ class WebInterfaceService:
                     "total_watch_time_minutes": 0,
                     "library_stats": {},
                     "plugin_stats": {},
-                    "system_info": {},
                     "last_check": None,
                     "last_error": None
                 }
@@ -910,7 +1002,6 @@ class WebInterfaceService:
                     "total_watch_time_minutes": 0,
                     "library_stats": {},
                     "plugin_stats": {},
-                    "system_info": {},
                     "last_check": None,
                     "last_error": str(e)
                 }
@@ -945,6 +1036,7 @@ class WebInterfaceService:
                     "renames_filtered": totals.get("total_renames_filtered", 0),
                     "deletes_filtered": totals.get("total_deletes_filtered", 0),
                     "mass_renames_caught": totals.get("total_mass_renames", 0),
+                    "library_items_filtered": totals.get("total_library_items_filtered", 0),
                     "metadata_only": totals.get("total_metadata_only", 0)
                 }
                 
@@ -990,6 +1082,7 @@ class WebInterfaceService:
                     database_size_mb=db_stats.get("db_size_mb", 0),
                     last_sync_time=db_stats.get("last_sync_time"),
                     sync_type=db_stats.get("sync_type"),
+                    last_full_check=db_stats.get("last_full_check"),
                     recent_additions=db_stats.get("recent_additions", 0),
                     **sync_progress_fields(db_stats.get("sync_progress"), datetime.now(timezone.utc))
                 )
@@ -1023,16 +1116,7 @@ class WebInterfaceService:
                 except Exception as e:
                     self.logger.warning(f"Failed to get recent notifications: {e}")
                     stats["recent_notifications"] = []
-                
-                # Discord webhook status
-                if hasattr(self.webhook_service, 'discord') and self.webhook_service.discord:
-                    for webhook_name, webhook_url in self.webhook_service.discord.webhooks.items():
-                        stats["discord_webhooks"][webhook_name] = {
-                            "configured": bool(webhook_url),
-                            "last_used": None,  # Would need to track this
-                            "messages_sent": 0   # Would need to track this
-                        }
-                
+
             except Exception as e:
                 self.logger.error(f"Failed to get database statistics: {e}", exc_info=True)
                 self.logger.debug(f"Database error type: {type(e).__name__}")
@@ -1045,7 +1129,6 @@ class WebInterfaceService:
             self.logger.debug(f"Standalone mode details: self.db={self.db}, webhook_service={self.webhook_service is not None}")
             if self.webhook_service:
                 self.logger.debug(f"Webhook service exists but has no db: {hasattr(self.webhook_service, 'db')}")
-            stats["system_health"]["webhook_service"] = "not available (standalone mode)"
             stats["system_health"]["database"] = "not connected"
             # Keep all default values that were already set
         
@@ -1053,9 +1136,10 @@ class WebInterfaceService:
         return OverviewStats(**stats)
     
     async def get_config(self, include_sensitive: bool = False) -> Dict[str, Any]:
-        """The configuration as config.json holds it, with its secrets masked unless include_sensitive. The file is
-        read again whenever its contents changed since it was last read here, as a restore or an edit by hand
-        changes them; contents that do not validate leave the configuration last read."""
+        """The configuration in force: config.json with the settings environment variables set applied, its
+        secrets masked unless include_sensitive. The file is read again whenever its contents changed since it
+        was last read here, as a restore or an edit by hand changes them; contents that do not validate leave the
+        configuration last read."""
         try:
             contents = CONFIG_FILE.read_bytes()
             digest = hashlib.sha256(contents).hexdigest()
@@ -1076,9 +1160,13 @@ class WebInterfaceService:
         return config_dict
     
     async def update_config(self, section: str, key: str, value: Any) -> bool:
-        """Update configuration value"""
+        """Sets one setting in config.json. Raises ValueError for a setting an environment variable sets, since
+        the variable keeps setting it whatever the file says."""
         config_path = Path("config/config.json")
-        
+        variable = environment_overrides().get(f"{section}.{key}")
+        if variable:
+            raise ValueError(f"{section}.{key} is set by the {variable} environment variable; change it there")
+
         try:
             # Load current config
             with open(config_path, 'r') as f:
@@ -1120,8 +1208,10 @@ class WebInterfaceService:
         return Path("templates")
 
     async def get_templates(self) -> List[Dict[str, Any]]:
-        """Get list of available templates"""
+        """Every template in the template directory, by name; is_default marks the ones Jellynouncer ships, which
+        can be restored to the shipped version."""
         templates = []
+        shipped = shipped_template_names()
 
         for template_file in self.templates_dir().glob("*.j2"):
             templates.append({
@@ -1129,7 +1219,7 @@ class WebInterfaceService:
                 "filename": template_file.name,
                 "size": template_file.stat().st_size,
                 "modified": template_file.stat().st_mtime,
-                "is_default": not template_file.stem.startswith("custom_")
+                "is_default": template_file.name in shipped
             })
         
         return sorted(templates, key=lambda x: x["name"])
@@ -1188,24 +1278,19 @@ class WebInterfaceService:
         try:
             with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
                 # Read last N lines (but we need more to handle multi-line entries)
-                # Read extra lines to account for multi-line messages
-                lines = f.readlines()[-(query.lines * 3):]
-                
-                import re
-                log_pattern = re.compile(r'^\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\]\s*(.*)')
-                
+                # Read extra lines to account for multi-line messages; a line's console color codes are dropped, as a
+                # page shows them as text
+                lines = [ANSI_ESCAPE.sub('', line) for line in f.readlines()[-(query.lines * 3):]]
+
                 for line in lines:
                     # Check if this line starts a new log entry
-                    match = log_pattern.match(line)
-                    
+                    match = LOG_ENTRY_START.match(line)
+
                     if match:
                         # Save previous log entry if it exists and passes filters
-                        if current_log:
-                            # Apply filters
-                            if (not query.level or current_log["level"] == query.level) and \
-                               (not query.component or query.component in current_log["component"]) and \
-                               (not query.search or query.search.lower() in (current_log["message"] + current_log["component"]).lower()):
-                                logs.append(current_log)
+                        if current_log and log_entry_matches(query, current_log["level"], current_log["component"],
+                                                             current_log["message"]):
+                            logs.append(current_log)
                         
                         # Start new log entry
                         current_log = {
@@ -1221,11 +1306,9 @@ class WebInterfaceService:
                     # If no current_log and line doesn't match pattern, skip it
                 
                 # Don't forget the last log entry
-                if current_log:
-                    if (not query.level or current_log["level"] == query.level) and \
-                       (not query.component or query.component in current_log["component"]) and \
-                       (not query.search or query.search.lower() in (current_log["message"] + current_log["component"]).lower()):
-                        logs.append(current_log)
+                if current_log and log_entry_matches(query, current_log["level"], current_log["component"],
+                                                     current_log["message"]):
+                    logs.append(current_log)
                 
                 # Limit to requested number of entries (take from the end)
                 logs = logs[-query.lines:]
@@ -1269,7 +1352,7 @@ async def lifespan(app_instance: FastAPI):
         log_config = None
     log_level, log_dir = logging_settings(log_config)
 
-    setup_web_logging(log_level, log_dir)
+    setup_web_logging(log_level, log_dir, every_component=True)
 
     # Re-get the logger to ensure it has the colored formatter for web
     global logger
@@ -1340,7 +1423,8 @@ async def lifespan(app_instance: FastAPI):
 
 
 # Create FastAPI app. The interactive /docs and /redoc pages are off: they load scripts from a CDN, which the
-# Content-Security-Policy does not allow. docs/API.md documents the API.
+# Content-Security-Policy does not allow. The wiki's Web API Reference
+# (wiki/content/docs/reference/Web-API-Reference.md) documents the API.
 app = FastAPI(
     title="Jellynouncer Web Interface",
     description="Web management interface for Jellynouncer",
@@ -1349,6 +1433,17 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None
 )
+
+async def sign_in_is_on() -> bool:
+    """Whether sign-in is on, from the web database's security settings; off until the database has opened."""
+    if not web_service or not web_service.web_db:
+        return False
+    return (await web_service.web_db.get_security_settings()).get("auth_enabled", False)
+
+
+# Added first, so it is inside the security middleware: a public client refused while sign-in is off still counts
+# against the rate limit, and the refusal carries the security headers
+app.add_middleware(LocalUntilSignInMiddleware, sign_in_on=sign_in_is_on)
 
 # Setup security middleware - must be done immediately after app creation
 security_config = {
@@ -1381,8 +1476,8 @@ async def log_requests(request: Request, call_next):
         logger.debug(f"[{request_id}] Static file request detected")
         if "/assets/" in request.url.path:
             logger.debug(f"[{request_id}] Asset request: {request.url.path}")
-        elif request.url.path in ["/", "/config", "/templates", "/logs", "/overview"]:
-            logger.debug(f"[{request_id}] SPA route request: {request.url.path} - should serve index.html")
+        elif is_interface_page(request.url.path.lstrip("/")):
+            logger.debug(f"[{request_id}] Interface page request: {request.url.path} - serves index.html")
     logger.debug(f"[{request_id}] Client: {request.client.host if request.client else 'unknown'}")
     # Names only: values carry bearer tokens, cookies, passwords and refresh tokens.
     logger.debug(f"[{request_id}] Header names: {sorted(request.headers.keys())}")
@@ -1420,18 +1515,15 @@ async def log_requests(request: Request, call_next):
     logger.debug(f"[{request_id}] Response status: {response.status_code}")
     logger.debug(f"[{request_id}] Processing time: {process_time:.3f}s")
     
-    # Add custom headers for debugging
+    # The request's id, which its debug log lines carry; how long it took stays in the log, out of the answer, where
+    # it would time the server's work for anyone
     response.headers["X-Request-ID"] = request_id
-    response.headers["X-Process-Time"] = str(process_time)
     
     # Log response details based on status code
     if response.status_code >= 400:
         logger.warning(f"[{request_id}] Error response: {response.status_code} for {request.method} {request.url.path}")
-        # Extra detail for 404s on static files
         if response.status_code == 404 and not request.url.path.startswith("/api"):
-            logger.warning(f"[{request_id}] Static file not found - this may indicate the SPA routes aren't working correctly")
-            logger.warning(f"[{request_id}] Path requested: {request.url.path}")
-            logger.warning(f"[{request_id}] Should have served index.html for SPA route")
+            logger.warning(f"[{request_id}] No file at {request.url.path} in the built web interface")
     elif response.status_code >= 300:
         logger.debug(f"[{request_id}] Redirect response: {response.status_code}")
     else:
@@ -1443,42 +1535,53 @@ async def log_requests(request: Request, call_next):
 # Can be enabled via environment variable if needed
 cors_enabled = os.environ.get("JELLYNOUNCER_ENABLE_CORS", "false").lower() == "true"
 
-if cors_enabled:
-    # Get allowed origins from environment variable
+def cors_options() -> Dict[str, Any]:
+    """The CORSMiddleware options while JELLYNOUNCER_ENABLE_CORS is on: the origins JELLYNOUNCER_ALLOWED_ORIGINS
+    names, separated by commas, every origin for *, or the local development servers' without it. A wildcard origin
+    never carries credentials: every site could otherwise act with the browser's."""
     custom_origins = os.environ.get("JELLYNOUNCER_ALLOWED_ORIGINS", "")
-    if custom_origins:
-        if custom_origins == "*":
-            allowed_origins = ["*"]
-        else:
-            allowed_origins = [origin.strip() for origin in custom_origins.split(",")]
+    if custom_origins == "*":
+        allowed_origins = ["*"]
+    elif custom_origins:
+        allowed_origins = [origin.strip() for origin in custom_origins.split(",")]
     else:
-        # Default to common development origins if CORS is enabled without specific origins
         allowed_origins = [
             "http://localhost:3000",
             "http://localhost:5173",
             "http://127.0.0.1:3000",
             "http://127.0.0.1:5173",
         ]
-    
-    logger.info(f"CORS enabled with origins: {allowed_origins}")
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    return {"allow_origins": allowed_origins, "allow_credentials": allowed_origins != ["*"],
+            "allow_methods": ["*"], "allow_headers": ["*"]}
+
+
+if cors_enabled:
+    cors = cors_options()
+    logger.info(f"CORS enabled with origins: {cors['allow_origins']}")
+    app.add_middleware(CORSMiddleware, **cors)
 else:
     logger.debug("CORS disabled (default for security). Set JELLYNOUNCER_ENABLE_CORS=true to enable.")
 
-# Add trusted host middleware for security
-if os.environ.get("JELLYNOUNCER_PRODUCTION"):
-    allowed_hosts = os.environ.get("JELLYNOUNCER_ALLOWED_HOSTS", "").split(",")
-    if allowed_hosts:
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-        logger.info(f"Trusted host middleware enabled with hosts: {allowed_hosts}")
-else:
-    logger.debug("Running in development mode - trusted host middleware disabled")
+def trusted_hosts() -> List[str]:
+    """The host names the web interface answers to while JELLYNOUNCER_PRODUCTION has any value: those
+    JELLYNOUNCER_ALLOWED_HOSTS names, separated by commas. None without the production flag or a named host."""
+    if not os.environ.get("JELLYNOUNCER_PRODUCTION"):
+        return []
+    return [host.strip() for host in os.environ.get("JELLYNOUNCER_ALLOWED_HOSTS", "").split(",") if host.strip()]
+
+
+# A request whose Host is not a trusted host is refused; with no trusted host, every host is answered
+allowed_hosts = trusted_hosts()
+if allowed_hosts:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+    logger.info(f"Trusted host middleware enabled with hosts: {allowed_hosts}")
+elif os.environ.get("JELLYNOUNCER_PRODUCTION"):
+    logger.warning("JELLYNOUNCER_PRODUCTION is set but JELLYNOUNCER_ALLOWED_HOSTS names no host, so every host is "
+                   "answered")
+
+# Added last, so it is the outermost middleware: a body over the limit is refused before the request logger or
+# anything else reads it
+app.add_middleware(BodyLimitMiddleware)
 
 
 # ==================== API Endpoints ====================
@@ -1500,7 +1603,7 @@ async def login(user_login: UserLogin, request: Request):
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password"
+            detail="Wrong username or password"
         )
     
     logger.debug(f"User {user_login.username} authenticated successfully, creating tokens")
@@ -1529,8 +1632,9 @@ async def logout(refresh: RefreshRequest):
 
 
 @app.get("/api/auth/status")
-async def get_auth_status():
-    """Get authentication status (no auth required)"""
+async def get_auth_status(user: Optional[Dict[str, Any]] = Depends(get_current_user_optional)):
+    """Get authentication status (no auth required); can_change says whether the caller, by the token it sends, may
+    change things or only view them"""
     logger.debug("Auth status check requested")
     settings = await web_service.web_db.get_security_settings()
     
@@ -1542,9 +1646,13 @@ async def get_auth_status():
         has_admin = False
     
     logger.debug(f"Returning auth status: auth_enabled={settings.get('auth_enabled', False)}, has_admin={has_admin}")
+    # With sign-in off anyone can open the interface, so the account's name is shown to the setup window
+    account = None if settings.get("auth_enabled") else next(iter(await web_service.web_db.accounts()), None)
     return {
         **settings,
-        "has_admin": has_admin
+        "has_admin": has_admin,
+        "can_change": await may_change(user),
+        **({"username": account[1]} if account else {}),
     }
 
 
@@ -1562,11 +1670,27 @@ async def setup_authentication(user_create: UserCreate):
     return {"message": "Authentication configured successfully", **tokens.model_dump()}
 
 
+@app.post("/api/auth/reset-password")
+async def reset_password(reset: PasswordReset, current_user: Optional[Dict] = Depends(check_auth_required)):
+    """With sign-in off, gives the account a new password and ends its sessions. Refused while sign-in is on: the
+    sign-in check stops a stranger, and a signed-in account changes its password with the current one."""
+    settings = await web_service.web_db.get_security_settings()
+    if settings.get("auth_enabled"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Sign-in is on. Change the password from the account menu instead.")
+    account = next(iter(await web_service.web_db.accounts()), None)
+    if account is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="There is no account yet.")
+    await web_service.web_db.reset_password(account[0], reset.new_password)
+    await web_service.web_db.log_audit(account[0], "password_reset", "Set while sign-in was off", None)
+    return {"username": account[1]}
+
+
 @app.put("/api/auth/settings")
 async def update_auth_settings(
     auth_enabled: bool,
     require_webhook_auth: bool,
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Update authentication settings"""
     # If disabling auth, ensure user is authenticated
@@ -1610,7 +1734,7 @@ async def change_password(change: PasswordChange, current_user: Dict = Depends(g
 
 
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
-async def register(user_create: UserCreate, current_user: Optional[Dict] = Depends(check_auth_required)):
+async def register(user_create: AccountCreate, current_user: Optional[Dict] = Depends(check_admin_required)):
     """Creates another account. Only a signed-in user can, whether or not sign-in is required; the first account
     comes from /api/auth/setup."""
     if not current_user:
@@ -1621,22 +1745,44 @@ async def register(user_create: UserCreate, current_user: Optional[Dict] = Depen
 
     try:
         user_id = await web_service.web_db.create_user(
-            user_create.username, 
+            user_create.username,
             user_create.password,
-            user_create.email
+            user_create.email,
+            is_admin=user_create.is_admin
         )
-        
+        kind = "admin" if user_create.is_admin else "view-only"
+
         await web_service.web_db.log_audit(
             current_user.get("user_id"),
             "user_created",
-            f"Created user: {user_create.username}",
+            f"Created {kind} user: {user_create.username}",
             None
         )
 
-        return {"message": "User created successfully", "user_id": user_id}
-        
+        return {"message": "User created successfully", "user_id": user_id, "is_admin": user_create.is_admin}
+
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.get("/api/auth/accounts")
+async def list_accounts(current_user: Optional[Dict] = Depends(check_auth_required)):
+    """Every account with whether it is an admin; any signed-in account may see them"""
+    return {"accounts": [{"id": user_id, "username": username, "is_admin": is_admin}
+                         for user_id, username, is_admin in await web_service.web_db.account_list()]}
+
+
+@app.delete("/api/auth/accounts/{user_id}")
+async def remove_account(user_id: int, current_user: Optional[Dict] = Depends(check_admin_required)):
+    """Removes an account and ends its sessions; the last admin account stays"""
+    refused = await web_service.web_db.remove_account(user_id)
+    if refused == "missing":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="There is no such account")
+    if refused == "last admin":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The last admin account cannot be removed")
+    await web_service.web_db.log_audit(current_user.get("user_id") if current_user else None, "user_removed",
+                                       f"Removed account {user_id}", None)
+    return {"removed": user_id, "self": bool(current_user and current_user.get("user_id") == user_id)}
 
 
 # ==================== Webhook API Key Management ====================
@@ -1658,7 +1804,7 @@ async def get_webhook_api_keys(current_user: Optional[Dict] = Depends(check_webh
 @app.post("/api/webhook-keys")
 async def create_webhook_api_key(
     request: Dict[str, str],
-    current_user: Optional[Dict] = Depends(check_webhook_key_auth)
+    current_user: Optional[Dict] = Depends(check_webhook_key_change)
 ):
     """Create a new webhook API key"""
     name = request.get("name", "").strip()
@@ -1701,7 +1847,7 @@ async def create_webhook_api_key(
 @app.delete("/api/webhook-keys/{key_id}")
 async def revoke_webhook_api_key(
     key_id: int,
-    current_user: Optional[Dict] = Depends(check_webhook_key_auth)
+    current_user: Optional[Dict] = Depends(check_webhook_key_change)
 ):
     """Revoke a webhook API key"""
     try:
@@ -1785,9 +1931,9 @@ async def refresh_overview(current_user: Optional[Dict] = Depends(check_auth_req
     """Force refresh all statistics including Jellyfin stats"""
     logger.info(f"[ENDPOINT] /api/overview/refresh called - user: {current_user.get('username') if current_user else 'anonymous'}")
     try:
-        # Trigger Jellyfin stats refresh
+        # The shared background refresh, which a refresh already running stands in for
         logger.info("Force refreshing Jellyfin stats...")
-        refresh_task = asyncio.create_task(web_service.refresh_jellyfin_stats())
+        web_service.refresh_stats_in_background()
         
         # Also get current stats
         result = await web_service.get_overview_stats()
@@ -1818,10 +1964,32 @@ async def get_config(current_user: Optional[Dict] = Depends(check_auth_required)
     return config
 
 
+@app.get("/api/config/environment")
+async def get_config_environment(current_user: Optional[Dict] = Depends(check_auth_required)):
+    """The settings environment variables set, as {"overrides": {setting key path joined with dots: variable
+    name}}. The Configuration page shows them read-only, and saving the page leaves them as config.json has them."""
+    return {"overrides": environment_overrides()}
+
+
+def keep_file_setting(merged: Dict[str, Any], stored: Dict[str, Any], path: List[str]) -> None:
+    """Puts the setting at path in merged back to its value in stored, or removes it when stored has none. A
+    placeholder stored there becomes None, so the file never keeps one."""
+    *sections, key = path
+    for section in sections:
+        merged = merged.get(section) if isinstance(merged, dict) else None
+        stored = stored.get(section) if isinstance(stored, dict) else None
+    if not isinstance(merged, dict):
+        return
+    if isinstance(stored, dict) and key in stored:
+        merged[key] = None if is_placeholder(stored[key]) else stored[key]
+    else:
+        merged.pop(key, None)
+
+
 @app.put("/api/config")
 async def update_config(
-    config_update: ConfigUpdate, 
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    config_update: ConfigUpdate,
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Update configuration value"""
     logger.debug(f"Config update request: {config_update.section}.{config_update.key} by user {current_user.get('username') if current_user else 'anonymous'}")
@@ -1860,7 +2028,7 @@ async def update_config(
 @app.put("/api/config/full")
 async def update_full_config(
     config_data: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Update entire configuration at once"""
     logger.debug(f"Full config update request by user {current_user.get('username') if current_user else 'anonymous'}")
@@ -1897,9 +2065,12 @@ async def update_full_config(
             for field in SECURITY_SETTING_FIELDS:
                 sent_web_interface.pop(field, None)
 
-        # Merge the configurations; the saved file keeps no retired setting
+        # Merge the configurations; the saved file keeps no retired setting, and a setting an environment variable
+        # sets keeps the value config.json has for it
         merged_config = merge_configs(current_config, config_data)
         drop_retired_settings(merged_config)
+        for setting in environment_overrides():
+            keep_file_setting(merged_config, current_config, setting.split("."))
 
         # Validate the configuration as the application will run it
         validated_config = ConfigurationValidator().validate_config_data(merged_config)
@@ -1927,7 +2098,7 @@ async def update_full_config(
         # Paths and messages only: an error's input value can be a stored secret the client never saw
         errors = [{"loc": item["loc"], "msg": item["msg"], "type": item["type"]} for item in e.errors()]
         logger.error(f"Configuration validation failed: {validation_error_summary(e)}")
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=errors)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
     except Exception as e:
         logger.error(f"Error updating full config: {str(e)}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -1962,7 +2133,8 @@ async def get_jellyfin_item_metadata(
                     "overview": item_data.get("Overview"),
                     "year": item_data.get("ProductionYear"),
                     "genres": item_data.get("Genres", []),
-                    "studios": item_data.get("Studios", []),
+                    # Jellyfin sends each studio as {Name, Id}; the page shows the names
+                    "studios": [studio["Name"] for studio in item_data.get("Studios") or [] if studio.get("Name")],
                     "taglines": item_data.get("Taglines", []),
                     "community_rating": item_data.get("CommunityRating"),
                     "official_rating": item_data.get("OfficialRating"),
@@ -2022,7 +2194,7 @@ async def get_jellyfin_item_metadata(
                     })
                 elif item_type == "movie":
                     metadata.update({
-                        "tagline": item_data.get("Tagline"),
+                        "tagline": next(iter(item_data.get("Taglines") or []), None),
                         "original_title": item_data.get("OriginalTitle"),
                         "sort_name": item_data.get("SortName"),
                     })
@@ -2041,14 +2213,11 @@ async def get_jellyfin_item_metadata(
                         "track_count": item_data.get("ChildCount"),
                     })
                 
-                # Generate thumbnail URL if available
+                # The pictures, on the address people open Jellyfin at, since the browser loads them
+                base_url = web_service.config.jellyfin.public_base_url.rstrip('/')
                 if metadata.get("image_tags", {}).get("Primary"):
-                    base_url = web_service.jellyfin.config.server_url.rstrip('/')
                     metadata["thumbnail_url"] = f"{base_url}/Items/{item_id}/Images/Primary"
-                
-                # Generate backdrop URL if available
                 if metadata.get("backdrop_image_tags"):
-                    base_url = web_service.jellyfin.config.server_url.rstrip('/')
                     metadata["backdrop_url"] = f"{base_url}/Items/{item_id}/Images/Backdrop/0"
                 
                 return metadata
@@ -2066,10 +2235,25 @@ async def get_jellyfin_item_metadata(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/jellyfin/libraries")
+async def get_jellyfin_libraries(current_user: Optional[Dict] = Depends(check_auth_required)):
+    """Jellyfin's libraries, each as {id, name, kind}, for choosing where each library's items are announced. The
+    list is read from Jellyfin on every request, so a library added or renamed there is listed at once."""
+    if not web_service.jellyfin:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Jellyfin is not connected")
+    try:
+        libraries = await web_service.jellyfin.get_libraries()
+    except Exception as e:
+        logger.warning(f"Could not read Jellyfin's libraries: {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Jellyfin's libraries could not be read")
+    return {"libraries": [{"id": library["id"], "name": library["name"], "kind": library["kind"]}
+                          for library in libraries]}
+
+
 @app.post("/api/test/jellyfin")
 async def test_jellyfin_connection(
     config: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Tests a Jellyfin server connection. The masked API key stands for the stored key only when the server URL
     is the stored server's, so the stored key is never sent to another server."""
@@ -2113,11 +2297,68 @@ async def test_jellyfin_connection(
         )
 
 
+METADATA_SERVICE_NAMES = {"omdb": "OMDb", "tmdb": "TMDb", "tvdb": "TheTVDB", "mdblist": "MDBList"}
+
+
+async def metadata_key_check(service: str, api_key: str, pin: Optional[str]) -> Optional[str]:
+    """Checks an API key with one request to its service; returns None when the service accepts it, otherwise the
+    reason the service gives."""
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        if service == "omdb":
+            request = session.get("https://www.omdbapi.com/", params={"apikey": api_key, "i": "tt0133093"})
+        elif service == "tmdb":
+            request = session.get("https://api.themoviedb.org/3/configuration", params={"api_key": api_key})
+        elif service == "mdblist":
+            request = session.get("https://api.mdblist.com/user", params={"apikey": api_key})
+        else:
+            request = session.post("https://api4.thetvdb.com/v4/login",
+                                   json={"apikey": api_key, **({"pin": pin} if pin else {})})
+        async with request as response:
+            body = await response.json(content_type=None)
+    accepted = response.status == 200 and (service != "omdb" or body.get("Response") == "True")
+    if accepted:
+        return None
+    return str(body.get("Error") or body.get("error") or body.get("status_message") or body.get("message")
+               or f"HTTP {response.status}")
+
+
+@app.post("/api/test/metadata/{service}")
+async def test_metadata_service(
+    service: str,
+    config: Dict[str, Any],
+    current_user: Optional[Dict] = Depends(check_admin_required)
+):
+    """Checks an OMDb, TMDb, TheTVDB or MDBList key with one request to that service. The masked key, and for TheTVDB the
+    masked subscriber PIN, stand for the stored ones; these services' addresses are fixed, so a stored key only
+    ever goes to its own service."""
+    name = METADATA_SERVICE_NAMES.get(service)
+    if name is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No external service called {service}")
+    stored = getattr(web_service.config.metadata_services, service) if web_service.config else None
+    api_key = config.get("api_key")
+    if is_placeholder(api_key):
+        api_key = stored.api_key if stored else None
+    pin = config.get("subscriber_pin") if service == "tvdb" else None
+    if is_placeholder(pin):
+        pin = stored.subscriber_pin if stored else None
+    if not api_key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Enter the {name} API key to test it")
+    try:
+        problem = await metadata_key_check(service, api_key, pin)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"Could not reach {name}: {type(e).__name__}")
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{name} refused the key: {problem}")
+    return {"success": True, "message": f"{name} accepted the key"}
+
+
 @app.post("/api/test/discord/{webhook_name}")
 async def test_discord_webhook(
     webhook_name: str,
     config: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Sends a test message to a Discord webhook. The masked URL stands for the stored URL of that webhook; any
     other address is refused, so the server posts only to Discord webhooks."""
@@ -2131,49 +2372,44 @@ async def test_discord_webhook(
             detail="A Discord webhook URL is required: https://discord.com/api/webhooks/<id>/<token>"
         )
 
+    name = config.get("name") or webhook_name
+    test_message = {
+        "content": "🧪 Test message from Jellynouncer",
+        "embeds": [{
+            "title": "Webhook test",
+            "description": f"This is a test message for the **{name}** webhook.",
+            "color": 0x9b59b6,
+            "fields": [
+                {"name": "Status", "value": "✅ Discord accepted this message", "inline": True},
+                {"name": "Webhook", "value": name, "inline": True},
+            ],
+            "footer": {"text": "Jellynouncer web interface"},
+        }],
+    }
+    tag_ids = [tag for tag in config.get("forum_tag_ids") or [] if tag]
     try:
-        # Send test message
         async with aiohttp.ClientSession() as session:
-            test_message = {
-                "content": f"🧪 Test message from Jellynouncer",
-                "embeds": [{
-                    "title": "Webhook Test",
-                    "description": f"This is a test message for the **{webhook_name}** webhook.",
-                    "color": 0x9b59b6,  # Purple
-                    "fields": [
-                        {
-                            "name": "Status",
-                            "value": "✅ Connection successful",
-                            "inline": True
-                        },
-                        {
-                            "name": "Webhook Name",
-                            "value": webhook_name,
-                            "inline": True
-                        }
-                    ],
-                    "footer": {
-                        "text": "Jellynouncer Web Interface"
-                    }
-                }]
-            }
-            
-            async with session.post(webhook_url, json=test_message) as response:
-                if response.status in (200, 204):
-                    return {
-                        "success": True,
-                        "message": "Test message sent successfully"
-                    }
-                else:
-                    error_text = await response.text()
-                    raise ValueError(f"Discord returned {response.status}: {error_text}")
-                    
-    except Exception as e:
-        logger.error(f"Discord webhook test failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Webhook test failed: {str(e)}"
-        )
+            status_code, text = await post_to_discord(session, webhook_url, test_message)
+            # A forum or media channel's webhook takes only posts, the way announcements are sent to it
+            as_post = status_code == 400 and discord_error_code(text) == FORUM_THREAD_REQUIRED
+            if as_post:
+                status_code, text = await post_to_discord(session, webhook_url, forum_post(test_message, tag_ids))
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        logger.error(f"Discord webhook test failed: {type(e).__name__}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Webhook test failed: Discord could not be reached ({type(e).__name__})")
+    if status_code not in (200, 204):
+        logger.error(f"Discord webhook test failed: Discord returned {status_code}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Webhook test failed: Discord returned {status_code}: {text}")
+    return {"success": True, "message": ("Discord accepted the test message as a forum post." if as_post
+                                         else "Discord accepted the test message.")}
+
+
+async def post_to_discord(session: aiohttp.ClientSession, webhook_url: str, message: Dict[str, Any]) -> Tuple[int, str]:
+    """Posts a message to a Discord webhook; returns the status and, for a refusal, the body Discord sent."""
+    async with session.post(webhook_url, json=message) as response:
+        return response.status, "" if response.status in (200, 204) else await response.text()
 
 
 @app.get("/api/templates")
@@ -2196,7 +2432,7 @@ async def get_template(name: str, current_user: Optional[Dict] = Depends(check_a
 async def update_template(
     name: str,
     template_update: TemplateUpdate,
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Update or create template"""
     try:
@@ -2217,7 +2453,7 @@ async def update_template(
 
 
 @app.post("/api/templates/{name}/restore")
-async def restore_template(name: str, current_user: Optional[Dict] = Depends(check_auth_required)):
+async def restore_template(name: str, current_user: Optional[Dict] = Depends(check_admin_required)):
     """Restore template to default"""
     try:
         success = await web_service.restore_default_template(name)
@@ -2313,7 +2549,8 @@ async def get_logs(log_query: LogQuery, current_user: Optional[Dict] = Depends(c
 
 @app.post("/api/logs/raw")
 async def get_raw_logs(log_query: LogQuery, current_user: Optional[Dict] = Depends(check_auth_required)):
-    """Get raw log content without parsing - preserves multi-line entries"""
+    """The last `lines` lines of a log file as text; with a filter, the entries among them that it matches, each
+    whole, with the lines that continue it, such as a traceback"""
     try:
         log_path = resolve_log_file(log_query.file)
 
@@ -2321,18 +2558,16 @@ async def get_raw_logs(log_query: LogQuery, current_user: Optional[Dict] = Depen
         with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
             # Read all lines
             lines = f.readlines()
-            
+
             # Get the last N lines as requested
             if log_query.lines and log_query.lines > 0:
                 lines = lines[-log_query.lines:]
-            
-            # Each filter narrows the lines the previous one kept
-            if log_query.search:
-                lines = [line for line in lines if log_query.search.lower() in line.lower()]
-            if log_query.level:
-                lines = [line for line in lines if f"[{log_query.level}]" in line]
-            if log_query.component:
-                lines = [line for line in lines if f"[{log_query.component}" in line]
+            # A line's console color codes are dropped, as a page shows them as text
+            lines = [ANSI_ESCAPE.sub('', line) for line in lines]
+
+            if log_query.search or log_query.level or log_query.component:
+                lines = [line for entry in raw_log_entries(lines) if raw_entry_matches(log_query, entry)
+                         for line in entry]
             raw_content = ''.join(lines)
 
         return {"content": raw_content, "type": "raw"}
@@ -2347,20 +2582,13 @@ async def get_raw_logs(log_query: LogQuery, current_user: Optional[Dict] = Depen
 @app.post("/api/logs/client")
 async def receive_client_logs(log_batch: ClientLogBatch):
     """
-    Receive and process client-side logs from the React frontend.
-    
-    This endpoint accepts batched logs from the browser and writes them
-    to the main jellynouncer.log file with proper formatting to distinguish
-    them from server-side logs.
-    
-    Client logs are written with a [CLIENT] prefix and include session ID
-    for correlation with user sessions.
-    
-    Note: This endpoint doesn't require authentication to ensure critical
-    error logs can always be sent.
+    Writes the log lines a page sends to the page log, jellynouncer-client.log, each with a [CLIENT] prefix and the
+    start of its session id. It takes them signed out too, so an error on the sign-in page still reaches the log;
+    since anyone who can reach the web interface may send them, they go to a file of their own, which cannot rotate
+    the server's lines out of the web log, and ClientLogBatch limits how much one report holds.
     """
     try:
-        client_logger = get_web_logger("jellynouncer.web_client")
+        client_logger = get_client_logger()
         
         # Process each log entry
         for log_entry in log_batch.logs:
@@ -2408,9 +2636,9 @@ async def receive_client_logs(log_batch: ClientLogBatch):
 
 
 async def webhook_service_status() -> str:
-    """The webhook service on this host as its health check reports it: "online" when it answers 200, "unhealthy"
-    when it answers with a health report of a failing part such as an unreachable Jellyfin, "starting" while it
-    initializes, "offline" when it cannot be reached or does not answer in JSON, and "unknown" until the
+    """The webhook service on this host as its health check reports it: "online" when it returns 200, "unhealthy"
+    when it returns a health report of a failing part such as an unreachable Jellyfin, "starting" while it
+    initializes, "offline" when it cannot be reached or does not respond in JSON, and "unknown" until the
     configuration naming its port has loaded."""
     config = getattr(web_service, "config", None)
     if config is None:
@@ -2445,7 +2673,7 @@ async def health_check():
 async def upload_ssl_file(
     file: UploadFile = File(...),
     type: str = Form(...),
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """
     Saves an uploaded PEM certificate ("cert") or unencrypted PEM private key ("key") in the data directory's ssl
@@ -2489,7 +2717,7 @@ async def upload_ssl_file(
 @app.post("/api/ssl/generate-csr")
 async def generate_csr_endpoint(
     csr_data: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Generate a Certificate Signing Request"""
     try:
@@ -2531,7 +2759,7 @@ async def generate_csr_endpoint(
 @app.post("/api/ssl/generate-self-signed")
 async def generate_self_signed_cert(
     cert_data: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Generate a self-signed certificate"""
     try:
@@ -2650,7 +2878,7 @@ async def list_backups(current_user: Optional[Dict] = Depends(check_auth_require
 @app.post("/api/backup/create")
 async def create_backup(
     description: str = Form(default="Manual backup"),
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Creates a backup of the enabled components"""
     backup = await backup_manager_or_503().create_backup(kind="manual", description=description)
@@ -2661,7 +2889,7 @@ async def create_backup(
 async def restore_backup(
     backup_name: str,
     components: List[str] = Query(default=["config", "database", "templates"]),
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Restores components from a backup, after a pre-restore backup of the current state"""
     manager = backup_manager_or_503()
@@ -2694,7 +2922,7 @@ async def restore_backup(
 @app.delete("/api/backup/{backup_name}")
 async def delete_backup(
     backup_name: str,
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Deletes a backup"""
     manager = backup_manager_or_503()
@@ -2710,7 +2938,7 @@ async def delete_backup(
 @app.put("/api/backup/config")
 async def update_backup_config(
     config: Dict[str, Any],
-    current_user: Optional[Dict] = Depends(check_auth_required)
+    current_user: Optional[Dict] = Depends(check_admin_required)
 ):
     """Saves backup settings to the configuration file, validated as the application runs them, and applies them
     to the schedule"""
@@ -2737,7 +2965,7 @@ async def update_backup_config(
 
 
 @app.post("/api/backup/test")
-async def test_backup(current_user: Optional[Dict] = Depends(check_auth_required)):
+async def test_backup(current_user: Optional[Dict] = Depends(check_admin_required)):
     """Writes a configuration-only backup and deletes it again"""
     manager = backup_manager_or_503()
     backup = await manager.create_backup(kind="test", description="Backup system test", components=["config"])
@@ -2750,6 +2978,27 @@ async def test_backup(current_user: Optional[Dict] = Depends(check_auth_required
 # ==================== Static File Serving ====================
 # IMPORTANT: This MUST come after all API route definitions
 # to ensure API routes take precedence over the catch-all static route
+
+def is_interface_page(path: str) -> bool:
+    """True for a path the web interface's router shows as a page: outside api/ and assets/, with no file
+    extension in its last part. Either path separator is accepted, as StaticFiles hands over the path with the
+    operating system's."""
+    parts = path.replace("\\", "/").split("/")
+    return parts[0] not in ("api", "assets") and "." not in parts[-1]
+
+
+class InterfaceFiles(StaticFiles):
+    """The built web interface. A missing path that is a page of the interface (is_interface_page) gets
+    index.html, so reloading or bookmarking any page works; any other missing path stays a 404."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as error:
+            if error.status_code != 404 or not is_interface_page(path):
+                raise
+        return await super().get_response("index.html", scope)
+
 
 logger.debug("=" * 60)
 logger.debug("STATIC FILE SETUP - DEBUG MODE")
@@ -2823,43 +3072,9 @@ if os.path.exists(web_dist_path):
     # Mount the static files
     logger.debug("Attempting to mount static files...")
     
-    # Add explicit SPA route handlers BEFORE mounting static files
-    # These will serve index.html for the main SPA routes
-    from fastapi.responses import FileResponse
-    
-    index_path = os.path.join(web_dist_path, "index.html")
-    
-    @app.get("/config")
-    async def serve_config_spa():
-        """Serve index.html for /config SPA route"""
-        return FileResponse(index_path, media_type="text/html")
-    
-    @app.get("/templates")
-    async def serve_templates_spa():
-        """Serve index.html for /templates SPA route"""
-        return FileResponse(index_path, media_type="text/html")
-    
-    @app.get("/logs")
-    async def serve_logs_spa():
-        """Serve index.html for /logs SPA route"""
-        return FileResponse(index_path, media_type="text/html")
-    
-    @app.get("/overview")
-    async def serve_overview_spa():
-        """Serve index.html for /overview SPA route"""
-        return FileResponse(index_path, media_type="text/html")
-    
-    logger.debug("Added explicit SPA route handlers for /config, /templates, /logs, /overview")
-    
-    # The order matters: specific routes first, then catch-all
-    from fastapi.staticfiles import StaticFiles
-    
     try:
-        # Mount the entire dist directory as the root
-        # The html=True option enables serving index.html for directory requests
-        # But we've added explicit handlers above for the main SPA routes
-        static_files = StaticFiles(directory=web_dist_path, html=True)
-        app.mount("/", static_files, name="static")
+        # The built interface at the root, after every API route; a page path gets index.html
+        app.mount("/", InterfaceFiles(directory=web_dist_path, html=True), name="static")
         
         logger.info("✓ Static files mounted successfully with SPA support")
         
@@ -2932,5 +3147,5 @@ if __name__ == "__main__":
         host="0.0.0.0",
         reload=os.environ.get("JELLYNOUNCER_DEV_MODE") == "true" and "ssl_certfile" not in listener,
         **listener,
-        **proxy_settings()
+        **uvicorn_settings()
     )

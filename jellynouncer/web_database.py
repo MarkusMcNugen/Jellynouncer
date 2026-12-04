@@ -13,7 +13,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Iterator, Optional, Union
+from typing import Dict, Any, Iterator, List, Optional, Tuple, Union
 import logging
 
 import bcrypt
@@ -46,7 +46,7 @@ STAT_COUNTERS = (
     "webhooks_received", "webhooks_processed", "webhooks_failed",
     "notifications_sent", "notifications_failed", "notifications_queued",
     "new_items", "upgraded_items", "deleted_items", "metadata_only_updates",
-    "renames_filtered", "deletes_filtered", "mass_renames_caught",
+    "renames_filtered", "deletes_filtered", "mass_renames_caught", "library_items_filtered",
     "movies", "series", "seasons", "episodes", "music",
     "sent_to_default", "sent_to_movies", "sent_to_tv", "sent_to_music",
     "library_scans",
@@ -67,6 +67,7 @@ EVENT_COUNTERS = {
     "rename_filtered": "renames_filtered",
     "delete_filtered": "deletes_filtered",
     "mass_rename_filtered": "mass_renames_caught",
+    "library_filtered": "library_items_filtered",
     "library_scan": "library_scans",
 }
 
@@ -92,6 +93,8 @@ def content_counter(item_type: Optional[str]) -> Optional[str]:
         return "series"
     if "season" in kind:
         return "seasons"
+    if "book" in kind:
+        return None
     if "music" in kind or "audio" in kind:
         return "music"
     return None
@@ -242,7 +245,8 @@ class WebDatabaseManager:
                     renames_filtered INTEGER DEFAULT 0,
                     deletes_filtered INTEGER DEFAULT 0,
                     mass_renames_caught INTEGER DEFAULT 0,
-                    
+                    library_items_filtered INTEGER DEFAULT 0,
+
                     -- Content type stats
                     movies INTEGER DEFAULT 0,
                     tv_shows INTEGER DEFAULT 0,  -- Deprecated, use 'series' instead
@@ -334,6 +338,7 @@ class WebDatabaseManager:
                 ("metadata_only_updates", "INTEGER DEFAULT 0"),
                 ("renames_filtered", "INTEGER DEFAULT 0"),
                 ("deletes_filtered", "INTEGER DEFAULT 0"),
+                ("library_items_filtered", "INTEGER DEFAULT 0"),
                 ("sent_to_default", "INTEGER DEFAULT 0"),
                 ("sent_to_movies", "INTEGER DEFAULT 0"),
                 ("sent_to_tv", "INTEGER DEFAULT 0"),
@@ -372,14 +377,16 @@ class WebDatabaseManager:
                     total_items INTEGER DEFAULT 0,
                     library_stats TEXT,  -- JSON string
                     plugin_stats TEXT,   -- JSON string
-                    system_info TEXT,    -- JSON string
                     last_check TIMESTAMP
                 )
             """)
-            
+            # jellyfin_stats has no system_info column; a database that has one loses it here
+            if "system_info" in {row[1] for row in conn.execute("PRAGMA table_info(jellyfin_stats)")}:
+                conn.execute("ALTER TABLE jellyfin_stats DROP COLUMN system_info")
+
             # Create index for faster lookups
             conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_jellyfin_stats_timestamp 
+                CREATE INDEX IF NOT EXISTS idx_jellyfin_stats_timestamp
                 ON jellyfin_stats(timestamp DESC)
             """)
 
@@ -464,6 +471,7 @@ class WebDatabaseManager:
                     SUM(renames_filtered) as renames_filtered,
                     SUM(deletes_filtered) as deletes_filtered,
                     SUM(mass_renames_caught) as mass_renames,
+                    SUM(library_items_filtered) as library_items_filtered,
                     SUM(movies) as movies,
                     SUM(series) as series,
                     SUM(seasons) as seasons,
@@ -496,6 +504,7 @@ class WebDatabaseManager:
                     "renames_filtered": row["renames_filtered"] or 0,
                     "deletes_filtered": row["deletes_filtered"] or 0,
                     "mass_renames": row["mass_renames"] or 0,
+                    "library_items_filtered": row["library_items_filtered"] or 0,
                     "movies": row["movies"] or 0,
                     "series": row["series"] or 0,
                     "seasons": row["seasons"] or 0,
@@ -531,6 +540,7 @@ class WebDatabaseManager:
                         "renames_filtered": 0,
                         "deletes_filtered": 0,
                         "mass_renames": 0,
+                        "library_items_filtered": 0,
                         "movies": 0,
                         "series": 0,
                         "seasons": 0,
@@ -559,6 +569,7 @@ class WebDatabaseManager:
                     SUM(renames_filtered) as total_renames_filtered,
                     SUM(deletes_filtered) as total_deletes_filtered,
                     SUM(mass_renames_caught) as total_mass_renames,
+                    SUM(library_items_filtered) as total_library_items_filtered,
                     SUM(movies) as total_movies,
                     0 as total_tv_shows,  -- Deprecated, kept for backward compatibility
                     SUM(series) as total_series,
@@ -589,6 +600,7 @@ class WebDatabaseManager:
                 "total_renames_filtered": totals_row["total_renames_filtered"] or 0 if totals_row else 0,
                 "total_deletes_filtered": totals_row["total_deletes_filtered"] or 0 if totals_row else 0,
                 "total_mass_renames": totals_row["total_mass_renames"] or 0 if totals_row else 0,
+                "total_library_items_filtered": totals_row["total_library_items_filtered"] or 0 if totals_row else 0,
                 "total_movies": totals_row["total_movies"] or 0 if totals_row else 0,
                 "total_tv_shows": 0,  # Deprecated, kept for backward compatibility
                 "total_series": totals_row["total_series"] or 0 if totals_row else 0,
@@ -1021,6 +1033,20 @@ class WebDatabaseManager:
             )
             await db.commit()
     
+    async def accounts(self) -> List[Tuple[int, str]]:
+        """The id and username of every account, oldest first."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            return [(row[0], row[1]) for row in conn.execute("SELECT id, username FROM users ORDER BY id")]
+
+    async def reset_password(self, user_id: int, new_password: str) -> None:
+        """Gives the account a new password and ends every session it has, so no browser stays signed in with the
+        old one."""
+        await self.update_user_password(user_id, new_password)
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
     async def create_first_user(self, username: str, password: str, email: Optional[str] = None) -> Optional[int]:
         """Creates the first account, as an admin, in a write transaction that inserts nothing once any
         account exists. Returns the new account's id, or None when an account already exists."""
@@ -1043,6 +1069,39 @@ class WebDatabaseManager:
             await self.initialize()
         with self._connect() as conn:
             return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    async def account_list(self) -> List[Tuple[int, str, bool]]:
+        """The id, username and admin flag of every active account, oldest first."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            return [(row[0], row[1], bool(row[2])) for row in
+                    conn.execute("SELECT id, username, is_admin FROM users WHERE is_active = 1 ORDER BY id")]
+
+    async def remove_account(self, user_id: int) -> Optional[str]:
+        """Removes an active account and ends its sessions, in a write transaction that keeps the last admin.
+        Returns None once removed, else why not: "missing" or "last admin"."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT is_admin FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
+            if row is None:
+                return "missing"
+            admins = conn.execute("SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_active = 1").fetchone()[0]
+            if row[0] and admins <= 1:
+                return "last admin"
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        return None
+
+    async def is_admin_account(self, user_id: int) -> bool:
+        """Whether an active account with that id may change things; any other account may only read."""
+        if not self.initialized:
+            await self.initialize()
+        with self._connect() as conn:
+            row = conn.execute("SELECT is_admin FROM users WHERE id = ? AND is_active = 1", (user_id,)).fetchone()
+        return bool(row and row[0])
 
     async def get_active_username(self, user_id: int) -> Optional[str]:
         """The username of an active account, or None when no active account has that id."""
@@ -1111,17 +1170,16 @@ class WebDatabaseManager:
             # Prepare JSON fields
             library_stats = json.dumps(stats.get('library_stats', {}))
             plugin_stats = json.dumps(stats.get('plugin_stats', {}))
-            system_info = json.dumps(stats.get('system_info', {}))
-            
+
             await db.execute("""
                 INSERT INTO jellyfin_stats (
                     server_name, server_version, server_id, server_status,
                     total_users, active_users,
                     movie_count, series_count, season_count, episode_count,
                     music_count, music_album_count, photo_count, book_count,
-                    total_items, library_stats, plugin_stats, system_info,
+                    total_items, library_stats, plugin_stats,
                     last_check
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 stats.get('server_name'),
                 stats.get('server_version'),
@@ -1140,7 +1198,6 @@ class WebDatabaseManager:
                 stats.get('total_items', 0),
                 library_stats,
                 plugin_stats,
-                system_info,
                 datetime.now(timezone.utc).isoformat()
             ))
             # Only the newest snapshot is read, so it is the only one kept
@@ -1180,11 +1237,6 @@ class WebDatabaseManager:
                         stats['plugin_stats'] = json.loads(stats['plugin_stats'])
                     except:
                         stats['plugin_stats'] = {}
-                if stats.get('system_info'):
-                    try:
-                        stats['system_info'] = json.loads(stats['system_info'])
-                    except:
-                        stats['system_info'] = {}
                 logger.debug(f"Retrieved Jellyfin stats from database: {stats.get('total_items', 0)} items, {stats.get('season_count', 0)} seasons")
                 return stats
             return None

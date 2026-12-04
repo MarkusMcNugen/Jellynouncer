@@ -195,7 +195,8 @@ async def test_no_account_is_created_without_signing_in_while_sign_in_is_off(web
 
 
 async def test_a_signed_in_user_creates_another_account(admin):
-    created = await web_api.register(web_api.UserCreate(username="second", password=PASSWORD), current_user=admin.user)
+    created = await web_api.register(web_api.AccountCreate(username="second", password=PASSWORD),
+                                     current_user=admin.user)
 
     assert created["user_id"] != admin.user["user_id"]
     assert await admin.db.count_users() == 2

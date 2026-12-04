@@ -1,0 +1,3 @@
+# testssl.sh findings at MEDIUM or above that the assessment accepts: an id, a
+# tab, and the reason. Any other such finding fails the assessment.
+cert_revocation	The certificate comes from a CA made for the run, which publishes no revocation list or OCSP responder; an install's own certificate carries its issuer's.

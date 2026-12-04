@@ -5,12 +5,15 @@ import log from 'loglevel';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let logger;
+let fitEntry;
+let MAX_ENTRY_BYTES;
+let MAX_REPORT_ENTRIES;
 let queuedAtLoad;
 
 beforeAll(async () => {
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) })));
   localStorage.setItem('jellynouncer_pending_logs', JSON.stringify([{ message: 'password=stored-unredacted' }]));
-  ({ default: logger } = await import('./logger.js'));
+  ({ default: logger, fitEntry, MAX_ENTRY_BYTES, MAX_REPORT_ENTRIES } = await import('./logger.js'));
   queuedAtLoad = JSON.stringify(logger.logQueue);
 });
 
@@ -88,5 +91,63 @@ describe('client logger', () => {
 
     expect(logger.logQueue[0].url.endsWith('/reset')).toBe(true);
     expect(shipped()).not.toContain('reset-secret');
+  });
+});
+
+const entryOf = (message, metadata = {}) => ({
+  timestamp: 't', level: 'ERROR', sessionId: 's', url: '/page', message, metadata, userAgent: 'agent',
+});
+const sizeOf = (entry) => new TextEncoder().encode(JSON.stringify(entry)).length;
+
+describe('reports to the server', () => {
+  it('cuts an entry too large to send at the end of its message', () => {
+    const fitted = fitEntry(entryOf(`start ${'x'.repeat(20000)}`));
+
+    expect(sizeOf(fitted)).toBeLessThanOrEqual(MAX_ENTRY_BYTES);
+    expect(fitted.message.startsWith('start ')).toBe(true);
+    expect(fitted.message.endsWith(' [cut]')).toBe(true);
+  });
+
+  it('replaces metadata too large to send beside the message', () => {
+    const fitted = fitEntry(entryOf('short', { stack: 's'.repeat(20000) }));
+
+    expect(fitted.metadata).toEqual({ omitted: 'too large to send' });
+    expect(fitted.message).toBe('short');
+  });
+
+  it('leaves an entry that fits as it is', () => {
+    const entry = entryOf('small', { line: 1 });
+
+    expect(fitEntry(entry)).toEqual(entry);
+  });
+
+  it('sends at most a hundred entries in one report and keeps the rest', async () => {
+    fetch.mockResolvedValueOnce({ ok: true, status: 200 });
+    logger.logQueue = Array.from({ length: 250 }, (_, index) => entryOf(`entry ${index}`));
+
+    await logger.flushLogs();
+
+    expect(JSON.parse(fetch.mock.lastCall[1].body).logs).toHaveLength(MAX_REPORT_ENTRIES);
+    expect(logger.logQueue).toHaveLength(150);
+  });
+
+  it('drops a report the server refuses as too large or malformed', async () => {
+    for (const status of [413, 422]) {
+      fetch.mockResolvedValueOnce({ ok: false, status });
+      logger.logQueue = [entryOf('refused')];
+
+      await logger.flushLogs();
+
+      expect(logger.logQueue).toEqual([]);
+    }
+  });
+
+  it('keeps a report the server could not take, to send again', async () => {
+    fetch.mockResolvedValueOnce({ ok: false, status: 503 });
+    logger.logQueue = [entryOf('kept')];
+
+    await logger.flushLogs();
+
+    expect(logger.logQueue.map(entry => entry.message)).toEqual(['kept']);
   });
 });

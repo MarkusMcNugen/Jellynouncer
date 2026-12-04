@@ -1,0 +1,22 @@
+{{- /* Jellynouncer log lines pasted from a real log, colored as its console colors them. An application line,
+[time][level][logger] message, has its time dimmed, its level and message in the level's color and its logger in
+blue. A line of the container's start script, [time] [level] [area] message, is all in its level's color. Any other
+line is shown as it is. */ -}}
+<pre class="jn-log"><code>
+{{- range $i, $line := split (trim .Inner "\n") "\n" -}}
+  {{- if $i -}}{{ "\n" }}{{- end -}}
+  {{- $app := findRESubmatch `^\[([^\]]+)\]\[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\]\[([^\]]+)\] ?(.*)$` $line 1 -}}
+  {{- $start := findRESubmatch `^\[[^\]]+\] \[(DEBUG|INFO|SUCCESS|WARNING|ERROR|FAIL|CRITICAL)\] \[[^\]]+\]` $line 1 -}}
+  {{- with $app -}}
+    {{- $part := index . 0 -}}
+    {{- $level := lower (index $part 2) -}}
+    <span class="jn-time">[{{ index $part 1 }}]</span><span class="jn-{{ $level }}">[{{ index $part 2 }}]</span><span class="jn-logger">[{{ index $part 3 }}]</span> <span class="jn-{{ $level }}">{{ index $part 4 }}</span>
+  {{- else -}}
+    {{- with $start -}}
+      <span class="jn-start-{{ lower (index (index . 0) 1) }}">{{ $line }}</span>
+    {{- else -}}
+      {{- $line -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+</code></pre>

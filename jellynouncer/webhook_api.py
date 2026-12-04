@@ -95,7 +95,8 @@ from jellynouncer.webhook_service import WebhookService
 from jellynouncer.config_models import ConfigurationValidator, logging_settings
 from jellynouncer.utils import setup_logging, get_logger
 from jellynouncer.network_utils import log_jellynouncer_startup
-from jellynouncer.security_middleware import proxy_settings
+from jellynouncer.security_middleware import (WEBHOOK_CSP_POLICY, BodyLimitMiddleware, SecurityHeadersMiddleware,
+                                               uvicorn_settings)
 
 # Global service instance - shared across the FastAPI application
 # This pattern allows us to initialize the service once during startup
@@ -238,8 +239,18 @@ app = FastAPI(
     title="Jellynouncer",
     description="Intermediary Discord webhook service for Jellyfin media notifications",
     version=__version__,
-    lifespan=lifespan
+    lifespan=lifespan,
+    # Jellyfin and scripts call this service by the routes the wiki documents; the interactive pages and the schema
+    # would only show the routes to anyone who reaches the port
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None
 )
+# The answers are data for Jellyfin and scripts, so the policy lets a browser run or frame nothing from them
+app.add_middleware(SecurityHeadersMiddleware, csp_policy=WEBHOOK_CSP_POLICY)
+# Added last, so it is the outermost middleware: a body over the limit is refused before the application reads any
+# of it
+app.add_middleware(BodyLimitMiddleware)
 
 # The web interface's database, which holds the webhook authentication setting and the webhook API keys: the one in
 # server.data_dir, opened once the configuration has loaded
@@ -843,7 +854,7 @@ def setup_signal_handlers():
         the process is terminated normally.
     """
     # Get logger for signal handling
-    logger = get_logger("main")
+    logger = get_logger("jellynouncer.webhook")
 
     def signal_handler(signum, frame):
         """Handle shutdown signals gracefully."""
@@ -928,5 +939,5 @@ if __name__ == "__main__":
         # Server configuration for production
         access_log=True,  # Enable access logging
         use_colors=True,  # Colorized logs for better readability
-        **proxy_settings(),
+        **uvicorn_settings(),
     )

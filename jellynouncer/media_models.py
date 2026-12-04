@@ -20,9 +20,54 @@ License: MIT
 
 import hashlib
 import json
+import ntpath
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Any, Dict, List, Optional
+
+# Jellyfin's resolution classes, as its MediaStream.GetResolutionText names them: a video takes the first class whose
+# width and height both hold it, so a widescreen 1920x800 film is 1080p and a 3840x1600 one 4K
+RESOLUTION_CLASSES = (
+    (256, 144, "144"), (426, 240, "240"), (640, 360, "360"), (682, 384, "384"), (720, 404, "404"),
+    (854, 480, "480"), (960, 544, "540"), (1024, 576, "576"), (1280, 962, "720"), (2560, 1440, "1080"),
+    (4096, 3072, "4K"), (8192, 6144, "8K"),
+)
+# The classes above 1080p named by height, for notifications.resolution_names "height"
+HEIGHT_NAMES = {"4K": "2160p", "8K": "4320p"}
+
+
+def resolution_class(width: Optional[int], height: Optional[int]) -> Optional[int]:
+    """The place of a video's resolution class in RESOLUTION_CLASSES, higher for a sharper picture; None without both
+    a width and a height, and for a picture larger than 8K."""
+    if not width or not height:
+        return None
+    return next((place for place, (most_width, most_height, _) in enumerate(RESOLUTION_CLASSES)
+                 if width <= most_width and height <= most_height), None)
+
+
+def resolution_name(width: Optional[int], height: Optional[int], interlaced: Optional[bool] = False,
+                    names: str = "jellyfin") -> Optional[str]:
+    """A video's resolution as Jellyfin names it: 1080p, 720p, 480i for an interlaced video, 4K and 8K; with names
+    "height", the classes above 1080p are 2160p and 4320p. Without a width, and for a picture larger than 8K, it is the
+    height followed by p; without a height it is None."""
+    if not height:
+        return None
+    place = resolution_class(width, height)
+    if place is None:
+        return f"{height}p"
+    name = RESOLUTION_CLASSES[place][2]
+    if name in HEIGHT_NAMES:
+        return HEIGHT_NAMES[name] if names == "height" else name
+    return name + ("i" if interlaced else "p")
+
+
+def deleted_file(path: Optional[str], shows: str = "name") -> Optional[str]:
+    """The removed file as a deletion post shows it, per notifications.deletion_file: its name ("name"), its whole path
+    ("path"), or None ("none", or no path). The name is what follows the last slash or backslash, since Jellyfin reports
+    Linux and Windows paths alike."""
+    if not path or shows == "none":
+        return None
+    return path if shows == "path" else (ntpath.basename(path) or None)
 
 
 @dataclass(slots=True)
@@ -356,6 +401,8 @@ class MediaItem:
     # File system data from webhook for template customization
     file_path: Optional[str] = None
     library_name: Optional[str] = None
+    # The Jellyfin library the item's file is in, set before it is announced (library_routing.library_of)
+    library_id: Optional[str] = None
 
     # ==================== TV SERIES DATA ====================
     # TV series fields
@@ -390,12 +437,45 @@ class MediaItem:
     # Fields specific to audio content
     album: Optional[str] = None
     artists: List[str] = field(default_factory=list)  # List of artist names
+    authors: List[str] = field(default_factory=list)  # A book's writers: the people Jellyfin lists as Author
     album_artist: Optional[str] = None  # Primary album artist
 
     # ==================== PHOTO-SPECIFIC METADATA ====================
     # Fields specific to image content
     width: Optional[int] = None  # Image width in pixels
     height: Optional[int] = None  # Image height in pixels
+
+    # Every field Jellyfin has for the item, under Jellyfin's own names (item.jellyfin.OriginalTitle in a template);
+    # empty when Jellyfin's data for the item is not at hand, such as a deleted item stored without it
+    jellyfin: Dict[str, Any] = field(default_factory=dict)
+
+    # Fields of the whole item that posts commonly use, under lowercase names
+    original_title: Optional[str] = None
+    original_language: Optional[str] = None
+    sort_name: Optional[str] = None
+    community_rating: Optional[float] = None  # Jellyfin's audience rating, 0 to 10
+    critic_rating: Optional[float] = None  # Jellyfin's critic rating, 0 to 100
+    custom_rating: Optional[str] = None
+    taglines: List[str] = field(default_factory=list)
+    production_locations: List[str] = field(default_factory=list)
+    external_urls: List[Dict[str, Any]] = field(default_factory=list)  # Each with Name and Url
+    remote_trailers: List[Dict[str, Any]] = field(default_factory=list)  # Each with Url and Name
+    people: List[Dict[str, Any]] = field(default_factory=list)  # Each with Name, Role and Type: Actor, Director...
+    provider_ids: Dict[str, str] = field(default_factory=dict)  # Every provider Jellyfin holds an id from
+    status: Optional[str] = None  # A series' status: Continuing or Ended
+    air_days: List[str] = field(default_factory=list)
+    end_date: Optional[str] = None
+    child_count: Optional[int] = None  # A series' seasons, a season's episodes, an album's tracks
+    recursive_item_count: Optional[int] = None  # Everything beneath the item, such as a series' episodes
+    season_name: Optional[str] = None
+    series_studio: Optional[str] = None  # An episode's network
+    container: Optional[str] = None
+    is_hd: Optional[bool] = None
+    has_subtitles: Optional[bool] = None
+    local_trailer_count: Optional[int] = None
+    special_feature_count: Optional[int] = None
+    album_artists: List[str] = field(default_factory=list)
+    date_last_media_added: Optional[str] = None
 
     # ==================== INTERNAL TRACKING ====================
     # Fields used for service operations and change detection

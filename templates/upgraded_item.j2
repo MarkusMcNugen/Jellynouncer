@@ -1,71 +1,47 @@
 {#
-  Upgraded Item Jinja2 Discord Webhook Template for Jellynouncer
-  ===============================================================
-
-  This template generates Discord embed messages for upgraded media items.
-  Shows what changed and includes enriched metadata from multiple sources.
-
-  Metadata Source Priority:
-  ------------------------
-  - TV Shows/Episodes: TVDb → Jellyfin base properties
-  - Movies: TMDb → OMDb → Jellyfin base properties
-
-  Change Types Supported:
-  ----------------------
-  - resolution: Video resolution upgrade
-  - video_codec: Video codec change
-  - audio_codec: Audio codec upgrade
-  - audio_channels: Channel configuration upgrade
-  - hdr_status: HDR upgrade
-  - file_size: File replacement
+  The message posted when a better copy of an item arrives: what changed, with details from TheTVDB for series and
+  episodes, from TMDb and then OMDb for movies, and otherwise from Jellyfin. Each change has a type: resolution,
+  video_codec, audio_codec, audio_channels, hdr_status, file_size or subtitles; the change_name filter names it.
 #}
 {
   "embeds": [
     {
-      {#
-        Dynamic Title with Upgrade Type
-        --------------------------------
-        Shows specific upgrade type when only one change occurred
-      #}
+      {# The title: the item's name, and the change when only one thing changed #}
       "title": {{ ("⬆️" ~ 
-        ("📺 " ~ (item.name | default('Unknown Episode') | truncate(180, True, '...')) if item.item_type == 'Episode' else
-         "📺 " ~ (item.name | default('Unknown Series') | truncate(180, True, '...')) if item.item_type == 'Series' else
-         "🎬 " ~ (item.name | default('Unknown Movie') | truncate(180, True, '...')) if item.item_type == 'Movie' else
-         "📺 " ~ (item.series_name | default('Unknown Series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
-         "🎵 " ~ (item.name | default('Unknown Song') | truncate(180, True, '...')) if item.item_type == 'Audio' else
-         "💿 " ~ (item.name | default('Unknown Album') | truncate(180, True, '...')) if item.item_type == 'MusicAlbum' else
-         "🎤 " ~ (item.name | default('Unknown Artist') | truncate(180, True, '...')) if item.item_type == 'MusicArtist' else
+        ("📺 " ~ (item.name | default('Unknown episode') | truncate(180, True, '...')) if item.item_type == 'Episode' else
+         "📺 " ~ (item.name | default('Unknown series') | truncate(180, True, '...')) if item.item_type == 'Series' else
+         "🎬 " ~ (item.name | default('Unknown movie') | truncate(180, True, '...')) if item.item_type == 'Movie' else
+         "📺 " ~ (item.series_name | default('Unknown series')) ~ " - Season " ~ (item.season_number | default('?') | string) if item.item_type == 'Season' else
+         "🎵 " ~ (item.name | default('Unknown song') | truncate(180, True, '...')) if item.item_type == 'Audio' else
+         "💿 " ~ (item.name | default('Unknown album') | truncate(180, True, '...')) if item.item_type == 'MusicAlbum' else
+         "🎤 " ~ (item.name | default('Unknown artist') | truncate(180, True, '...')) if item.item_type == 'MusicArtist' else
          "📷 " ~ (item.name | default('Photo') | truncate(180, True, '...')) if item.item_type == 'Photo' else
-         "📁 " ~ (item.name | default('Unknown ' ~ item.item_type) | truncate(180, True, '...'))
-        ) ~ " " ~ (changes[0].type|title ~ " " if changes|length == 1 else "") ~ "Upgraded") | tojson }},
+         "📁 " ~ (item.name | default('Unknown ' ~ (item.item_type | kind_name | lower)) | truncate(180, True, '...'))
+        ) ~ ((": " ~ (changes[0].type | change_name(mid_sentence=True)) ~ " upgraded") if changes|length == 1 else " upgraded")) | tojson }},
 
-      {#
-        Rich Description with Metadata Priority
-        ----------------------------------------
-        Same metadata source priority as new_item template
-      #}
+      {# The description: the name and an overview, from the same sources as in new_item.j2 #}
       "description": {{ (
-        ("**" ~ (item.series_name | default('Unknown Series')) ~ "**\n" ~
+        ("**" ~ (item.series_name | default('Unknown series')) ~ "**\n" ~
          "S" ~ ("%02d" % (item.season_number or 0)) ~ "E" ~ ("%02d" % (item.episode_number or 0)) ~ "\n" ~
-         (item.name | default('Unknown Episode')) ~
+         (item.name | default('Unknown episode')) ~
          ("\n\n" ~ ((item.tvdb.overview[:200] + '...') if item.tvdb.overview | length > 200 else item.tvdb.overview) if item.tvdb and item.tvdb.overview and item.tvdb.overview | length > 0
           else "\n\n" ~ ((item.overview[:200] + '...') if item.overview | length > 200 else item.overview) if item.overview and item.overview | length > 0
           else "")
         ) if item.item_type == 'Episode' else
-        ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
          (" (" ~ item.year ~ ")" if item.year else "") ~
          ("\n\n" ~ ((item.tvdb.overview[:200] + '...') if item.tvdb.overview | length > 200 else item.tvdb.overview) if item.tvdb and item.tvdb.overview and item.tvdb.overview | length > 0
           else "\n\n" ~ ((item.overview[:200] + '...') if item.overview | length > 200 else item.overview) if item.overview and item.overview | length > 0
           else "")
         ) if item.item_type in ['Series', 'Season'] else
-        ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
          (" (" ~ item.year ~ ")" if item.year else "") ~
          ("\n\n" ~ ((item.tmdb.overview[:200] + '...') if item.tmdb.overview | length > 200 else item.tmdb.overview) if item.tmdb and item.tmdb.overview and item.tmdb.overview | length > 0
           else "\n\n" ~ ((item.omdb.plot[:200] + '...') if item.omdb.plot | length > 200 else item.omdb.plot) if item.omdb and item.omdb.plot and item.omdb.plot != 'N/A'
           else "\n\n" ~ ((item.overview[:200] + '...') if item.overview | length > 200 else item.overview) if item.overview and item.overview | length > 0
           else "")
         ) if item.item_type == 'Movie' else
-        ("**" ~ (item.name | default('Unknown Title')) ~ "**" ~
+        ("**" ~ (item.name | default('Unknown title')) ~ "**" ~
          ("\n\n" ~ ((item.overview[:200] + '...') if item.overview | length > 200 else item.overview) if item.overview and item.overview | length > 0 else "")
         )
       ) | tojson }},
@@ -75,30 +51,26 @@
       "fields": [
         {%- set fields_added = namespace(count=0) -%}
 
-        {#
-          Upgrade Changes Display
-          ------------------------
-          Shows what was upgraded with before → after format
-        #}
+        {# What changed, each as before → after #}
         {% if changes and changes | length > 0 %}
           {% for change in changes[:3] %}
             {% if fields_added.count > 0 %},{% endif %}
             {% set fields_added.count = fields_added.count + 1 %}
           {
             "name": "{% if change.type == 'resolution' -%}
-              📐 Resolution Upgrade
+              📐 Resolution
             {%- elif change.type == 'video_codec' -%}
-              🎞️ Video Codec Upgrade
+              🎞️ Video codec
             {%- elif change.type == 'audio_codec' -%}
-              🔊 Audio Codec Upgrade
+              🔊 Audio codec
             {%- elif change.type == 'audio_channels' -%}
-              🔊 Channel Upgrade
+              🔊 Audio channels
             {%- elif change.type == 'hdr_status' -%}
-              🌈 HDR Upgrade
+              🌈 HDR
             {%- elif change.type == 'file_size' -%}
-              💾 File Replaced
+              💾 File replaced
             {%- else -%}
-              🔄 {{ change.type | title }}
+              🔄 {{ change.type | change_name }}
             {%- endif %}",
             "value": {{ ((change.old_value or 'Unknown') ~ " → **" ~ (change.new_value or 'Unknown') ~ "**") | tojson }},
             "inline": true
@@ -108,24 +80,21 @@
             {% if fields_added.count > 0 %},{% endif %}
             {% set fields_added.count = fields_added.count + 1 %}
           {
-            "name": "➕ Additional Changes",
+            "name": "➕ More changes",
             "value": {{ ("+" ~ ((changes | length - 3) | string) ~ " more upgrades") | tojson }},
             "inline": true
           }
           {% endif %}
         {% endif %}
 
-        {#
-          Current Technical Specifications
-          ---------------------------------
-          Shows the new/current specs after upgrade
-        #}
-        {% if item.video_height and item.item_type not in ['Audio', 'MusicAlbum', 'MusicArtist'] and fields_added.count < 24 %}
+        {# Picture and sound of the new copy; the resolution now only when no resolution change already says it #}
+        {% if item.resolution and item.item_type not in ['Audio', 'MusicAlbum', 'MusicArtist'] and fields_added.count < 24
+              and not (changes | selectattr('type', 'equalto', 'resolution') | list) %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "📐 Current Quality",
-          "value": {{ ((item.video_height | string) ~ "p" ~
+          "name": "📐 Quality now",
+          "value": {{ (item.resolution ~
             (" " ~ item.video_range if item.video_range and item.video_range != 'SDR' else "")
           ) | tojson }},
           "inline": true
@@ -164,55 +133,25 @@
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
-          "name": "💾 New Size",
+          "name": "💾 New size",
           "value": {{ (("%.1f" % (item.file_size / 1073741824)) ~ " GB") | tojson }},
           "inline": true
         }
         {% endif %}
 
-        {#
-          Inline Ratings Display
-          ----------------------
-          All ratings on one line separated by bullets
-        #}
-        {% set has_ratings = false %}
-        {% if (item.omdb and (item.omdb.imdb_rating or item.omdb.metascore or
-               item.omdb.ratings_dict.rotten_tomatoes)) or
-               (item.tmdb and item.tmdb.rating_display) or
-               (item.tvdb and item.tvdb.rating) %}
-          {% set has_ratings = true %}
-        {% endif %}
-
-        {% if has_ratings and fields_added.count < 24 %}
-          {%- set rating_parts = [] -%}
-          {%- if item.omdb and item.omdb.imdb_rating and item.omdb.imdb_rating != 'N/A' -%}
-            {%- set rating_parts = rating_parts + ['**IMDb:** ' ~ item.omdb.imdb_rating] -%}
-          {%- endif -%}
-          {%- if item.omdb and item.omdb.ratings_dict.rotten_tomatoes -%}
-            {%- set rating_parts = rating_parts + ['**RT:** ' ~ item.omdb.ratings_dict.rotten_tomatoes.value] -%}
-          {%- endif -%}
-          {%- if item.omdb and item.omdb.metascore and item.omdb.metascore != 'N/A' -%}
-            {%- set rating_parts = rating_parts + ['**MC:** ' ~ item.omdb.metascore] -%}
-          {%- endif -%}
-          {%- if item.tmdb and item.tmdb.rating_display -%}
-            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.tmdb.rating_display] -%}
-          {%- elif item.omdb and item.omdb.ratings_dict.tmdb -%}
-            {%- set rating_parts = rating_parts + ['**TMDb:** ' ~ item.omdb.ratings_dict.tmdb.value] -%}
-          {%- endif -%}
-          {%- if item.tvdb and item.tvdb.rating -%}
-            {%- set rating_parts = rating_parts + ['**TVDb:** ' ~ item.tvdb.rating] -%}
-          {%- endif %}
+        {# Ratings on one line, each linked to the item's page there #}
+        {% if item.rating_links and fields_added.count < 24 %}
           {% if fields_added.count > 0 %},{% endif %}
           {% set fields_added.count = fields_added.count + 1 %}
         {
           "name": "⭐ Ratings",
-          "value": {{ (rating_parts | join(' • ')) | tojson }},
+          "value": {{ (item.rating_links | rating_line) | tojson }},
           "inline": false
         }
         {% endif %}
       ],
 
-      {# Image selection with priority #}
+      {# The picture, from the best source that has one #}
       {% if item.item_type == 'Episode' and item.series_id %}
       "thumbnail": {
         "url": {{ thumbnail_url | tojson }}
@@ -236,13 +175,10 @@
       {% endif %}
 
       "footer": {
-        "text": {{ ((item.library_name or 'Jellyfin') ~
-          (" • " ~ item.server_name if item.server_name else "") ~
-          (" • IMDb via OMDb" if item.omdb else "") ~
-          (" • TheTVDB" if item.tvdb else "") ~
-          (" • TMDb" if item.tmdb else "")
+        "text": {{ ((item.server_name or 'Jellyfin') ~
+          credits()
         ) | tojson }},
-        "icon_url": {{ jellyfin_icon_url | tojson }}
+        "icon_url": {{ server_icon_url | tojson }}
       },
 
       {% if item.item_id %}

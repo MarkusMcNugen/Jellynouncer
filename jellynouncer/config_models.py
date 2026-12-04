@@ -48,7 +48,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Dict, Any, Iterator, Optional, List, Tuple
+from typing import Dict, Any, Iterator, Literal, Optional, List, Tuple
 from urllib.parse import urlparse
 
 import yaml
@@ -78,6 +78,78 @@ HIDDEN_VALUES = frozenset({HIDDEN, "**HIDDEN**"})
 # TMDB_API_KEY. A variable still holding that value is the library's, not a configuration override.
 LIBRARY_ENVIRONMENT: Dict[str, str] = {}
 
+# The environment variables that set a setting over config.json, and the setting each sets, as a key path
+ENVIRONMENT_SETTINGS: Dict[str, Tuple[str, ...]] = {
+    'JELLYFIN_SERVER_URL': ('jellyfin', 'server_url'),
+    'JELLYFIN_API_KEY': ('jellyfin', 'api_key'),
+    'JELLYFIN_USER_ID': ('jellyfin', 'user_id'),
+    'JELLYFIN_PUBLIC_URL': ('jellyfin', 'public_url'),
+    'DISCORD_WEBHOOK_URL': ('discord', 'webhooks', 'default', 'url'),
+    'DISCORD_WEBHOOK_URL_MOVIES': ('discord', 'webhooks', 'movies', 'url'),
+    'DISCORD_WEBHOOK_URL_TV': ('discord', 'webhooks', 'tv', 'url'),
+    'DISCORD_WEBHOOK_URL_MUSIC': ('discord', 'webhooks', 'music', 'url'),
+    'LOG_LEVEL': ('server', 'log_level'),
+    'PORT': ('server', 'port'),
+    'DATA_DIR': ('server', 'data_dir'),
+    'LOG_DIR': ('server', 'log_dir'),
+    'DATABASE_PATH': ('database', 'path'),
+    'DATABASE_WAL_MODE': ('database', 'wal_mode'),
+    'OMDB_API_KEY': ('metadata_services', 'omdb', 'api_key'),
+    'TMDB_API_KEY': ('metadata_services', 'tmdb', 'api_key'),
+    'TVDB_API_KEY': ('metadata_services', 'tvdb', 'api_key'),
+    'TVDB_SUBSCRIBER_PIN': ('metadata_services', 'tvdb', 'subscriber_pin'),
+    'MDBLIST_API_KEY': ('metadata_services', 'mdblist', 'api_key'),
+    'TVDB_CACHE_TTL_HOURS': ('metadata_services', 'tvdb_cache_ttl_hours'),
+    'FILTER_RENAMES': ('notifications', 'filter_renames'),
+    'FILTER_DELETES': ('notifications', 'filter_deletes'),
+    'BACKUP_ENABLED': ('backup', 'enabled'),
+    'BACKUP_DIR': ('backup', 'backup_dir'),
+    'BACKUP_SCHEDULE': ('backup', 'schedule'),
+    'BACKUP_TIME': ('backup', 'backup_time'),
+    'BACKUP_RETENTION_DAYS': ('backup', 'retention_days'),
+    'BACKUP_MAX_COUNT': ('backup', 'max_backups'),
+    'BACKUP_COMPRESS': ('backup', 'compress'),
+    'BACKUP_INCLUDE_CONFIG': ('backup', 'backup_config'),
+    'BACKUP_INCLUDE_DATABASE': ('backup', 'backup_database'),
+    'BACKUP_INCLUDE_TEMPLATES': ('backup', 'backup_templates'),
+    'BACKUP_INCLUDE_SSL': ('backup', 'backup_ssl'),
+    'BACKUP_INCLUDE_LOGS': ('backup', 'backup_logs'),
+}
+BOOLEAN_ENVIRONMENT_SETTINGS = frozenset({'DATABASE_WAL_MODE', 'FILTER_RENAMES', 'FILTER_DELETES'})
+
+
+def environment_value(name: str) -> Optional[Any]:
+    """The value environment variable name sets its setting to, or None when it sets nothing: unset, empty, holding
+    the value a library set for itself, or a PORT that is not a number."""
+    value = os.environ.get(name)
+    if not value or value == LIBRARY_ENVIRONMENT.get(name):
+        return None
+    if name == 'PORT':
+        return int(value) if value.isdigit() else None
+    if name in BOOLEAN_ENVIRONMENT_SETTINGS:
+        return value.lower() in ('true', '1', 'yes', 'on')
+    return value
+
+
+def environment_overrides() -> Dict[str, str]:
+    """{setting key path joined with dots: variable name} for every setting an environment variable sets in this
+    process."""
+    return {".".join(path): name for name, path in ENVIRONMENT_SETTINGS.items() if environment_value(name) is not None}
+
+
+def apply_environment(config_data: Dict[str, Any]) -> None:
+    """Sets, in config_data, every setting an environment variable sets, creating the sections it needs."""
+    for name, path in ENVIRONMENT_SETTINGS.items():
+        value = environment_value(name)
+        if value is None:
+            continue
+        section = config_data
+        for key in path[:-1]:
+            if not isinstance(section.get(key), dict):
+                section[key] = {}
+            section = section[key]
+        section[path[-1]] = value
+
 # The configuration's secrets, as key paths into its dict form; "*" matches every webhook name.
 SECRET_FIELDS = (
     ("jellyfin", "api_key"),
@@ -86,6 +158,7 @@ SECRET_FIELDS = (
     ("metadata_services", "tmdb", "api_key"),
     ("metadata_services", "tvdb", "api_key"),
     ("metadata_services", "tvdb", "subscriber_pin"),
+    ("metadata_services", "mdblist", "api_key"),
     ("ssl", "pfx_password"),
 )
 
@@ -145,6 +218,7 @@ DEFAULT_COLORS: Dict[str, int] = {
     "audio_upgrade": 9662683,
     "hdr_upgrade": 16716947,
     "provider_update": 2003199,
+    "deleted_item": 16711680,
 }
 
 
@@ -180,6 +254,21 @@ RETIRED_SETTINGS = (
 # The retired settings each process has logged as ignored, by process id: a service process forked from the launcher
 # reports again, into the log it has set up, where the launcher's report came before its logging existed
 REPORTED_RETIRED_SETTINGS: Dict[int, set] = {}
+
+# Each process's validated configuration reads, by process id and file path: what the read depended on (see
+# configuration_read_key) and the configuration it gave. A later read in the same process that depends on the same
+# things gets a copy of that configuration, so a process validates and logs an unchanged configuration once.
+VALIDATED_READS: Dict[int, Dict[str, Tuple[Tuple[Optional[bytes], Tuple[Tuple[str, Any], ...]], "AppConfig"]]] = {}
+
+
+def configuration_read_key(config_path: str) -> Tuple[Optional[bytes], Tuple[Tuple[str, Any], ...]]:
+    """What a configuration read depends on: the file's bytes, or None when there is no file, and the value each
+    environment variable sets its setting to, as environment_value gives it."""
+    try:
+        contents = Path(config_path).read_bytes()
+    except FileNotFoundError:
+        contents = None
+    return contents, tuple((name, environment_value(name)) for name in ENVIRONMENT_SETTINGS)
 
 
 def drop_retired_settings(config_data: Dict[str, Any]) -> List[str]:
@@ -255,6 +344,12 @@ class JellyfinConfig(BaseModel):
     client_version: str = Field(default="1.0.0")
     device_name: str = Field(default="jellynouncer-webhook-service")
     device_id: str = Field(default="jellynouncer-discord-webhook-001")
+    # Listen to Jellyfin's library events, signed in as user_id through Quick Connect, to announce books,
+    # audiobooks and music videos as they arrive
+    live_events: bool = Field(default=True)
+    # The address people open Jellyfin at, for the links and pictures in Discord posts and the web interface's
+    # detail windows; server_url serves for them when it is not set
+    public_url: Optional[str] = Field(default=None, description="Jellyfin address people open")
 
     # noinspection PyDecorator
     @field_validator('server_url')
@@ -337,6 +432,29 @@ class JellyfinConfig(BaseModel):
             raise ValueError("Field cannot be empty")
         return v.strip()
 
+    # noinspection PyDecorator
+    @field_validator('public_url')
+    @classmethod
+    def validate_public_url(cls, v: Optional[str]) -> Optional[str]:
+        """The public address without its trailing slash, or None when it is empty; like server_url, it must be
+        an http or https address."""
+        if not v:
+            return None
+        parsed = urlparse(v)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            raise ValueError(f"Jellyfin public URL must be an http or https address: {v}")
+        return v.rstrip('/')
+
+    @property
+    def public_base_url(self) -> str:
+        """The address for the links and pictures people open: public_url when it is set, server_url otherwise."""
+        return self.public_url or self.server_url
+
+    def connection_settings(self) -> Dict[str, Any]:
+        """The settings the connection to Jellyfin is made with: all but the public address, which changes only the
+        links and pictures handed out."""
+        return self.model_dump(exclude={'public_url'})
+
 
 # ==================== DISCORD CONFIGURATION ====================
 
@@ -382,6 +500,8 @@ class WebhookConfig(BaseModel):
     name: str = Field(..., description="Webhook display name")
     enabled: bool = Field(default=False, description="Whether webhook is enabled")
     grouping: Dict[str, Any] = Field(default_factory=dict, description="Grouping configuration")
+    forum_tag_ids: List[str] = Field(default_factory=list, description="Tags (their ids) each post gets when the "
+                                     "webhook posts to a Discord forum channel")
 
     # noinspection PyDecorator
     @field_validator('url')
@@ -438,8 +558,10 @@ class DiscordConfig(BaseModel):
     """
     Overall Discord integration configuration.
 
-    The webhooks by name. A notification goes to the movies, tv or music webhook for its content type when that one
-    is enabled and has a URL, else to the default webhook; sends wait out the rate limits Discord answers with.
+    The webhooks by name, and the library routes. A notification goes to the webhook its library's route names when
+    that one is enabled and has a URL, else to the movies, tv or music webhook for its content type on the same
+    terms, else to the default webhook; a library routed to none posts nothing. When Discord says to slow down,
+    sends wait as long as it asks.
 
     Attributes:
         webhooks (Dict[str, WebhookConfig]): Dictionary of webhook configurations by name
@@ -458,6 +580,9 @@ class DiscordConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     webhooks: Dict[str, WebhookConfig] = Field(default_factory=dict)
+    # Jellyfin library id -> default, movies, tv or music (that webhook) or none (no announcements); a library
+    # without an entry follows the kind of each item
+    library_routes: Dict[str, Literal["default", "movies", "tv", "music", "none"]] = Field(default_factory=dict)
 
 
 # ==================== DATABASE CONFIGURATION ====================
@@ -503,6 +628,12 @@ class DatabaseConfig(BaseModel):
     path: str = Field(default="/app/data/jellyfin_items.db")
     wal_mode: bool = Field(default=True)
     vacuum_interval_hours: int = Field(default=24, ge=1, le=168)  # 1 hour to 1 week
+    deleted_item_retention_days: int = Field(default=7, ge=1, description="Days an item Jellyfin no longer has is "
+                                             "kept, so one moved out of the library and back is not announced as new")
+    sync_interval_minutes: int = Field(default=10, ge=5, le=1440, description="Minutes between the passes that read "
+                                       "the items Jellyfin saved since the last pass")
+    full_sync_hour: int = Field(default=3, ge=0, le=23, description="Hour of the day, local time, from which the "
+                                "daily full check runs; it reads every item and finds the ones Jellyfin no longer has")
 
     # noinspection PyDecorator
     @field_validator('path')
@@ -716,6 +847,21 @@ class NotificationsConfig(BaseModel):
     colors: Dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COLORS))
     filter_renames: bool = Field(default=True, description="Filter out notifications for file renames (same content, different path)")
     filter_deletes: bool = Field(default=True, description="Filter out delete notifications for upgrades (delete followed by add of same item)")
+    deletion_wait_minutes: int = Field(default=60, ge=0, description="Minutes a deleted item must stay gone before "
+                                       "its deletion is announced; one that comes back in that time is not announced")
+    resolution_names: Literal["jellyfin", "height"] = Field(
+        default="jellyfin", description="How posts name the resolutions above 1080p: as Jellyfin does (4K, 8K) or by "
+                                        "height (2160p, 4320p)")
+    deletion_file: Literal["name", "path", "none"] = Field(
+        default="name", description="What a deletion post shows of the removed file: its name, its full path on the "
+                                    "server, or nothing")
+
+    @field_validator("colors")
+    @classmethod
+    def every_kind_has_a_color(cls, colors: Dict[str, int]) -> Dict[str, int]:
+        """The configured colors, with DEFAULT_COLORS' for each kind the configuration leaves out, such as a kind
+        added after the file was written, so the Configuration page shows the color a post really gets."""
+        return {**DEFAULT_COLORS, **colors}
 
 
 # ==================== BACKUP CONFIGURATION ====================
@@ -1145,6 +1291,8 @@ class MetadataServicesConfig(BaseModel):
             subscriber_pin=None
         )
     )
+    # Current Rotten Tomatoes and Metacritic scores, which OMDb no longer sends; a free key from mdblist.com
+    mdblist: MetadataServiceConfig = Field(default_factory=MetadataServiceConfig)
 
     # Global settings for all metadata services
     cache_duration_hours: int = Field(default=168, ge=1, le=8760, description="Rating cache duration in hours")
@@ -1153,6 +1301,9 @@ class MetadataServicesConfig(BaseModel):
     retry_attempts: int = Field(default=3, ge=1, le=10, description="Number of retry attempts")
     rate_limit_wait_seconds: int = Field(default=60, ge=0, le=3600, description="Longest rate limit a lookup "
                                          "waits out before the notification goes without that service's data")
+    wikidata_links: bool = Field(default=True, description="Look up a film's or series' Rotten Tomatoes and "
+                                 "Metacritic pages on Wikidata by its IMDb id, so its ratings link to them; off, "
+                                 "they link to each site's search")
 
 
 # ==================== TOP-LEVEL CONFIGURATION ====================
@@ -1314,10 +1465,18 @@ class ConfigurationValidator:
             ```
         """
         try:
+            # A read this process made of the same file bytes with the same environment overrides stands for this one
+            reads = VALIDATED_READS.setdefault(os.getpid(), {})
+            key = configuration_read_key(config_path)
+            earlier = reads.get(config_path)
+            if earlier is not None and earlier[0] == key:
+                self.logger.debug(f"Configuration at {config_path} is unchanged since this process validated it")
+                return earlier[1].model_copy(deep=True)
+
             self.logger.info(f"Loading configuration from {config_path}")
 
-            # Step 1: Load base configuration from file
-            config_data = self._load_config_file(config_path)
+            # Step 1: Load base configuration from the bytes the key holds
+            config_data = self._load_config_file(config_path, key[0])
 
             # Step 2: Apply environment overrides and defaults, unset placeholder secrets, and validate
             # with the Pydantic models (automatic type conversion and validation)
@@ -1332,6 +1491,7 @@ class ConfigurationValidator:
             self._report_validation_results()
 
             self.logger.info("Configuration loaded and validated successfully")
+            reads[config_path] = (key, config.model_copy(deep=True))
             return config
 
         except ValidationError as e:
@@ -1386,7 +1546,7 @@ class ConfigurationValidator:
                     f"unset; enter the real value again"
                 )
 
-    def _load_config_file(self, config_path: str) -> Dict[str, Any]:
+    def _load_config_file(self, config_path: str, contents: Optional[bytes]) -> Dict[str, Any]:
         """
         Load configuration data from JSON or YAML file.
 
@@ -1398,25 +1558,26 @@ class ConfigurationValidator:
             - YAML: Human-friendly format, supports comments and multi-line strings
 
         Args:
-            config_path (str): Path to configuration file
+            config_path (str): Path to configuration file, whose extension names the format
+            contents (Optional[bytes]): The file's bytes as read, or None when there is no file
 
         Returns:
             Dict[str, Any]: Dictionary containing configuration data
 
         Raises:
-            Various exceptions for file not found, invalid JSON/YAML, etc.
+            Various exceptions for invalid JSON/YAML, text that is not UTF-8, etc.
         """
-        try:
-            with open(config_path, 'r', encoding='utf-8') as f:
-                # Auto-detect format based on file extension
-                if config_path.endswith('.yaml') or config_path.endswith('.yml'):
-                    return yaml.safe_load(f) or {}
-                else:
-                    return json.load(f) or {}
-
-        except FileNotFoundError:
+        if contents is None:
             self.logger.warning(f"Configuration file not found: {config_path}, using defaults")
             return {}  # Return empty dict to use all defaults
+        try:
+            text = contents.decode('utf-8')
+            # Auto-detect format based on file extension
+            if config_path.endswith('.yaml') or config_path.endswith('.yml'):
+                return yaml.safe_load(text) or {}
+            else:
+                return json.loads(text) or {}
+
         except (json.JSONDecodeError, yaml.YAMLError) as e:
             self.errors.append(f"Invalid configuration file format: {e}")
             raise
@@ -1454,77 +1615,11 @@ class ConfigurationValidator:
         if 'metadata_services' not in config_data:
             config_data['metadata_services'] = {}
 
-        # Jellyfin overrides
-        env_mappings = {
-            'JELLYFIN_SERVER_URL': ['jellyfin', 'server_url'],
-            'JELLYFIN_API_KEY': ['jellyfin', 'api_key'],
-            'JELLYFIN_USER_ID': ['jellyfin', 'user_id'],
-
-            # Discord webhook overrides
-            'DISCORD_WEBHOOK_URL': ['discord', 'webhooks', 'default', 'url'],
-            'DISCORD_WEBHOOK_URL_MOVIES': ['discord', 'webhooks', 'movies', 'url'],
-            'DISCORD_WEBHOOK_URL_TV': ['discord', 'webhooks', 'tv', 'url'],
-            'DISCORD_WEBHOOK_URL_MUSIC': ['discord', 'webhooks', 'music', 'url'],
-
-            # Server configuration overrides
-            'LOG_LEVEL': ['server', 'log_level'],
-            'PORT': ['server', 'port'],
-            'DATA_DIR': ['server', 'data_dir'],
-            'LOG_DIR': ['server', 'log_dir'],
-
-            # Database configuration overrides
-            'DATABASE_PATH': ['database', 'path'],
-            'DATABASE_WAL_MODE': ['database', 'wal_mode'],
-
-            # Metadata services overrides
-            'OMDB_API_KEY': ['metadata_services', 'omdb', 'api_key'],
-            'TMDB_API_KEY': ['metadata_services', 'tmdb', 'api_key'],
-            'TVDB_API_KEY': ['metadata_services', 'tvdb', 'api_key'],
-            'TVDB_SUBSCRIBER_PIN': ['metadata_services', 'tvdb', 'subscriber_pin'],
-            'TVDB_CACHE_TTL_HOURS': ['metadata_services', 'tvdb_cache_ttl_hours'],
-            # New notification filter options
-            'FILTER_RENAMES': ['notifications', 'filter_renames'],
-            'FILTER_DELETES': ['notifications', 'filter_deletes'],
-            
-            # Backup configuration overrides
-            'BACKUP_ENABLED': ['backup', 'enabled'],
-            'BACKUP_DIR': ['backup', 'backup_dir'],
-            'BACKUP_SCHEDULE': ['backup', 'schedule'],
-            'BACKUP_TIME': ['backup', 'backup_time'],
-            'BACKUP_RETENTION_DAYS': ['backup', 'retention_days'],
-            'BACKUP_MAX_COUNT': ['backup', 'max_backups'],
-            'BACKUP_COMPRESS': ['backup', 'compress'],
-            'BACKUP_INCLUDE_CONFIG': ['backup', 'backup_config'],
-            'BACKUP_INCLUDE_DATABASE': ['backup', 'backup_database'],
-            'BACKUP_INCLUDE_TEMPLATES': ['backup', 'backup_templates'],
-            'BACKUP_INCLUDE_SSL': ['backup', 'backup_ssl'],
-            'BACKUP_INCLUDE_LOGS': ['backup', 'backup_logs'],
-        }
-
-        for env_var, path in env_mappings.items():
-            value = os.environ.get(env_var)
-            if value and value != LIBRARY_ENVIRONMENT.get(env_var):
-                # Navigate/create nested structure
-                current = config_data
-                for key in path[:-1]:
-                    if key not in current:
-                        current[key] = {}
-                    current = current[key]
-
-                # Handle type conversions for specific environment variables
-                if env_var == 'PORT':
-                    try:
-                        value = int(value)
-                    except ValueError:
-                        self.logger.warning(f"Invalid PORT value '{value}', skipping override")
-                        continue
-                elif env_var in ('DATABASE_WAL_MODE', 'FILTER_RENAMES', 'FILTER_DELETES'):
-                    # Convert string to boolean
-                    value = value.lower() in ('true', '1', 'yes', 'on')
-
-                # Set the value
-                current[path[-1]] = value
-                self.logger.debug(f"Applied environment override: {env_var}")
+        apply_environment(config_data)
+        for name in environment_overrides().values():
+            self.logger.debug(f"Applied environment override: {name}")
+        if os.environ.get('PORT') and environment_value('PORT') is None:
+            self.logger.warning(f"Invalid PORT value '{os.environ['PORT']}', skipping override")
 
         # Create default webhook configurations if URLs were provided
         webhook_defaults = {

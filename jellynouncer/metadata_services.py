@@ -29,6 +29,8 @@ from .media_models import MediaItem
 from .metadata_tvdb import TVDB
 from .metadata_omdb import OMDbAPI
 from .metadata_tmdb import TMDbAPI
+from .metadata_mdblist import MDBListRateLimited, mdblist_ratings
+from .metadata_wikidata import IMDB_ID, rating_pages
 from .utils import get_logger
 
 
@@ -91,11 +93,13 @@ class MetadataService:
         self.request_timeout = config.request_timeout_seconds
         self.retry_attempts = config.retry_attempts
         self.rate_limit_wait_seconds = config.rate_limit_wait_seconds
+        self.wikidata_links = config.wikidata_links
 
         # Extract individual API service configurations
         self.omdb_config = config.omdb
         self.tmdb_config = config.tmdb
         self.tvdb_config = config.tvdb
+        self.mdblist_key = config.mdblist.api_key if config.mdblist.enabled and config.mdblist.api_key else None
 
         # Initialize OMDb client if configured
         self.omdb_client = None
@@ -235,6 +239,12 @@ class MetadataService:
         if self.tmdb_client:
             tasks.append(('tmdb', rate_limited_fetch(self._fetch_tmdb_metadata, item)))
 
+        if self.wikidata_links and item.item_type in ("Movie", "Series") and IMDB_ID.match(item.imdb_id or ""):
+            tasks.append(('pages', rate_limited_fetch(self._fetch_rating_pages, item)))
+
+        if self.mdblist_key and item.item_type in ("Movie", "Series") and IMDB_ID.match(item.imdb_id or ""):
+            tasks.append(('mdblist', rate_limited_fetch(self._fetch_mdblist_ratings, item)))
+
         # Execute all API calls concurrently with controlled concurrency
         if tasks:
             task_names = [name for name, _ in tasks]
@@ -310,6 +320,44 @@ class MetadataService:
 
         self._metadata_cache[cache_key] = (time.time(), metadata)
 
+    async def _fetch_mdblist_ratings(self, item: MediaItem) -> Dict[str, Dict[str, Any]]:
+        """The item's current ratings from MDBList by its IMDb id, by source, cached like the other lookups; empty when
+        MDBList does not know it or cannot be read. The request address carries the key, so an error is logged by its
+        status or kind, never with the address."""
+        cache_key = f"mdblist:{item.imdb_id}"
+        cached = self._get_cached_metadata(cache_key)
+        if cached is not None:
+            return cached
+        media_type = "movie" if item.item_type == "Movie" else "show"
+        try:
+            ratings = await mdblist_ratings(self.session, self.mdblist_key, item.imdb_id, media_type, self.request_timeout)
+        except MDBListRateLimited as error:
+            self.logger.warning(f"{error}; {item.name} goes out without MDBList's ratings")
+            return {}
+        except aiohttp.ClientResponseError as error:
+            self.logger.warning(f"MDBList answered {error.status} for {item.name}")
+            return {}
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            self.logger.debug(f"Could not read MDBList for {item.name}: {type(error).__name__}")
+            return {}
+        self._set_cached_metadata(cache_key, ratings)
+        return ratings
+
+    async def _fetch_rating_pages(self, item: MediaItem) -> Dict[str, Optional[str]]:
+        """The item's Rotten Tomatoes and Metacritic page ids from Wikidata, by its IMDb id, cached like the other
+        lookups; empty when Wikidata cannot be read, so the ratings link to each site's search instead."""
+        cache_key = f"wikidata:{item.imdb_id}"
+        cached = self._get_cached_metadata(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            pages = await rating_pages(self.session, item.imdb_id, self.request_timeout)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            self.logger.debug(f"Could not read Wikidata's rating pages for {item.name}: {error}")
+            return {}
+        self._set_cached_metadata(cache_key, pages)
+        return pages
+
     async def _fetch_omdb_metadata(self, item: MediaItem) -> Optional[Any]:
         """
         Fetch and return OMDb metadata for the media item with caching.
@@ -366,7 +414,7 @@ class MetadataService:
                 self.logger.debug(f"  - Director: {getattr(omdb_data, 'director', 'N/A')}")
                 self.logger.debug(f"  - Writer: {getattr(omdb_data, 'writer', 'N/A')}")
                 self.logger.debug(f"  - Actors: {getattr(omdb_data, 'actors', 'N/A')}")
-                self.logger.debug(f"  - Plot: {getattr(omdb_data, 'plot', 'N/A')[:100]}...")
+                self.logger.debug(f"  - Plot: {(getattr(omdb_data, 'plot', None) or 'N/A')[:100]}...")
                 self.logger.debug(f"  - Language: {getattr(omdb_data, 'language', 'N/A')}")
                 self.logger.debug(f"  - Country: {getattr(omdb_data, 'country', 'N/A')}")
                 self.logger.debug(f"  - Awards: {getattr(omdb_data, 'awards', 'N/A')}")
@@ -380,13 +428,13 @@ class MetadataService:
                 # Log ratings information if available
                 if hasattr(omdb_data, 'ratings'):
                     self.logger.debug("  - Ratings (raw list):")
-                    for rating in getattr(omdb_data, 'ratings', []):
+                    for rating in getattr(omdb_data, 'ratings', None) or []:
                         self.logger.debug(f"    - {rating}")
 
                 # Log the processed ratings_dict if available
                 if hasattr(omdb_data, 'ratings_dict'):
                     self.logger.debug("  - Ratings Dictionary (processed):")
-                    ratings_dict = getattr(omdb_data, 'ratings_dict', {})
+                    ratings_dict = getattr(omdb_data, 'ratings_dict', None) or {}
                     for source, rating_obj in ratings_dict.items():
                         if hasattr(rating_obj, 'value'):
                             self.logger.debug(f"    - {source}: {rating_obj.value}")
@@ -471,7 +519,7 @@ class MetadataService:
                 self.logger.debug(f"  - Season: {getattr(tvdb_data, 'season_number', 'N/A')}")
                 self.logger.debug(f"  - Episode: {getattr(tvdb_data, 'episode_number', 'N/A')}")
                 self.logger.debug(f"  - Episode Name: {getattr(tvdb_data, 'episode_name', 'N/A')}")
-                self.logger.debug(f"  - Overview: {getattr(tvdb_data, 'overview', 'N/A')[:100]}...")
+                self.logger.debug(f"  - Overview: {(getattr(tvdb_data, 'overview', None) or 'N/A')[:100]}...")
                 self.logger.debug(f"  - First Aired: {getattr(tvdb_data, 'first_aired', 'N/A')}")
                 self.logger.debug(f"  - Runtime: {getattr(tvdb_data, 'runtime', 'N/A')}")
                 self.logger.debug(f"  - Rating: {getattr(tvdb_data, 'rating', 'N/A')}")
@@ -524,7 +572,7 @@ class MetadataService:
                 self.logger.debug(f"  - TMDb ID: {getattr(tmdb_data, 'tmdb_id', 'N/A')}")
                 self.logger.debug(f"  - Title: {getattr(tmdb_data, 'title', 'N/A')}")
                 self.logger.debug(f"  - Original Title: {getattr(tmdb_data, 'original_title', 'N/A')}")
-                self.logger.debug(f"  - Overview: {getattr(tmdb_data, 'overview', 'N/A')[:100]}...")
+                self.logger.debug(f"  - Overview: {(getattr(tmdb_data, 'overview', None) or 'N/A')[:100]}...")
                 self.logger.debug(f"  - Release Date: {getattr(tmdb_data, 'release_date', 'N/A')}")
                 self.logger.debug(f"  - Popularity: {getattr(tmdb_data, 'popularity', 'N/A')}")
                 self.logger.debug(f"  - Vote Average: {getattr(tmdb_data, 'vote_average', 'N/A')}")

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from jellynouncer.web_database import WebDatabaseManager
+from jellynouncer.web_database import WebDatabaseManager, content_counter
 
 # How notification_stats names the UTC hour a row counts
 HOUR_BUCKET = "%Y-%m-%d %H:00"
@@ -14,6 +14,12 @@ def hour_rows(web_db):
     with web_db._connect() as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute("SELECT * FROM notification_stats ORDER BY id")]
+
+
+@pytest.mark.parametrize("item_type,counter", [("Audio", "music"), ("MusicAlbum", "music"), ("MusicVideo", "music"),
+                                               ("AudioBook", None), ("Book", None)])
+def test_music_counts_songs_albums_and_music_videos_but_no_books(item_type, counter):
+    assert content_counter(item_type) == counter
 
 
 async def test_record_webhook_event_counts_every_item_type(web_db):

@@ -25,22 +25,28 @@ License: MIT
 
 import asyncio
 import copy
+import ipaddress
 import json
 import os
 import time
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Sequence, Set, Tuple
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from jinja2 import TemplateNotFound, TemplateSyntaxError
 from jinja2.sandbox import SandboxedEnvironment
 
 from .config_models import DEFAULT_COLORS, DiscordConfig, TemplatesConfig
-from .media_models import MediaItem
+from .library_routing import NO_ANNOUNCEMENTS, library_route
+from .discord_limits import clamped, fit_problems
+from .media_models import MediaItem, deleted_file, resolution_name
+from .ratings import rating_links
+from .source_credits import credit_line, track_sources
 from .notification_groups import GROUPABLE_ACTIONS, batch_key, category_of, group_variables, normalize_mode, template_setting
 from .template_files import JELLYFIN_ICON_URL, create_template_environment
 from .utils import get_logger
@@ -60,6 +66,33 @@ def webhook_label(url: Optional[str]) -> str:
     """A Discord webhook as logs name it: by its id, never by its URL, whose token is the secret."""
     match = re.search(r"/webhooks/(\d+)/", url or "")
     return f"webhook {match.group(1)}" if match else "webhook"
+
+
+# Discord's error code for a plain message sent through a webhook of a forum channel, which takes only posts
+FORUM_THREAD_REQUIRED = 220001
+
+
+def discord_error_code(text: str) -> Optional[int]:
+    """The code in a Discord error response's JSON body; None when the body has none."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    return body.get("code") if isinstance(body, dict) else None
+
+
+def forum_post(data: Dict[str, Any], tag_ids: List[str]) -> Dict[str, Any]:
+    """The message as a post of its own in a forum channel: named after its first embed's title (markdown removed,
+    at most 100 characters, as Discord allows), with the tags given. A message that already names a post or a
+    thread is returned as it is."""
+    if "thread_name" in data or "thread_id" in data:
+        return data
+    embeds = data.get("embeds") or [{}]
+    title = re.sub(r"[*_`~|]", "", str(embeds[0].get("title") or "")).strip()
+    post = {**data, "thread_name": (title or "Jellynouncer")[:100]}
+    if tag_ids:
+        post["applied_tags"] = list(tag_ids)
+    return post
 
 
 # What became of one webhook request: Discord took it; Discord asked us to wait (429); it may work later (5xx, timeout,
@@ -133,6 +166,116 @@ def fit_discord_limits(body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+# The addresses in an embed that Discord checks, as (object, key): the embed's own link, and the pictures and links
+# of its parts. A thumbnail or image is nothing without its address, so it goes with it.
+EMBED_ADDRESSES = ((None, "url"), ("thumbnail", "url"), ("image", "url"), ("author", "url"), ("author", "icon_url"),
+                   ("footer", "icon_url"))
+PICTURE_PARTS = ("thumbnail", "image")
+PICTURE_OBJECTS = frozenset(PICTURE_PARTS)
+
+# A picture uploaded with a post, as an embed names it
+ATTACHMENT = "attachment://"
+# Name endings that only a local network resolves
+LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
+# The largest picture uploaded with a post, under Discord's limit for a webhook's files
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+# How long the server's own icon, read from its web client's manifest, is used before it is read again
+SERVER_ICON_REFRESH_SECONDS = 3600
+PICTURE_EXTENSIONS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
+
+
+def address_parts(address: Any) -> Tuple[str, str]:
+    """An address's scheme and host name, lowercased, or empty strings for what does not parse as one."""
+    if not isinstance(address, str):
+        return "", ""
+    try:
+        parsed = urlparse(address.strip())
+        return parsed.scheme.lower(), (parsed.hostname or "").lower()
+    except ValueError:
+        return "", ""
+
+
+def discord_can_reach(address: str) -> bool:
+    """Whether Discord can fetch an address itself: a host name with a dot outside the endings only a local network
+    resolves, or a public IP address. A name without a dot, or a private, loopback, link-local or shared address,
+    is reached only from the local network."""
+    _, host = address_parts(address)
+    if "." not in host or host.endswith(LOCAL_NAME_ENDINGS):
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return True
+
+
+def manifest_icon(manifest: Any) -> Optional[str]:
+    """The address a Jellyfin web client's manifest.json gives its touch icon for a footer, as written there (usually
+    relative to the web client): the 144 x 144 one, else the largest no wider than 512, else the first it names; None
+    when it names none."""
+    if not isinstance(manifest, dict):
+        return None
+    icons = [icon for icon in manifest.get("icons") or [] if isinstance(icon, dict) and icon.get("src")]
+
+    def width(icon: Dict[str, Any]) -> int:
+        widths = [int(size.split("x")[0]) for size in str(icon.get("sizes") or "").split()
+                  if size.split("x")[0].isdigit()]
+        return max(widths, default=0)
+
+    exact = [icon for icon in icons if width(icon) == 144]
+    fitting = [icon for icon in icons if 0 < width(icon) <= 512]
+    chosen = exact[0] if exact else max(fitting, key=width) if fitting else icons[0] if icons else None
+    return chosen["src"] if chosen else None
+
+
+def unusable_host(address: Any) -> Optional[str]:
+    """For an address Discord refuses in an embed, its host name, or "" when it has none; None for an address Discord
+    takes, and for a picture uploaded with the post. Discord refuses a whole message over one address whose host
+    name has no dot, such as http://jellyfin:8096."""
+    if isinstance(address, str) and address.startswith(ATTACHMENT):
+        return None
+    if not isinstance(address, str):
+        return ""
+    _, host = address_parts(address)
+    return None if "." in host else host
+
+
+def webhook_request(data: Dict[str, Any], files: Sequence[Tuple[str, bytes, str]]) -> Dict[str, Any]:
+    """The keyword arguments of a webhook request: the body as JSON, or, with files, as multipart: the body in
+    payload_json naming each file as an attachment, and each file as files[n]. Built for each request, since a
+    multipart body is consumed by sending it."""
+    if not files:
+        return {"json": data}
+    form = aiohttp.FormData()
+    payload = dict(data, attachments=[{"id": index, "filename": name} for index, (name, _, _) in enumerate(files)])
+    form.add_field("payload_json", json.dumps(payload), content_type="application/json")
+    for index, (name, content, content_type) in enumerate(files):
+        form.add_field(f"files[{index}]", content, filename=name, content_type=content_type)
+    return {"data": form}
+
+
+def without_unusable_addresses(body: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """A copy of a webhook body without the embed links and pictures Discord would refuse the whole message over, and
+    the host names of the addresses it left out ("" for one without a host), so the message goes out without them."""
+    body = copy.deepcopy(body)
+    dropped: List[str] = []
+    for embed in body.get("embeds") or []:
+        if not isinstance(embed, dict):
+            continue
+        for part, key in EMBED_ADDRESSES:
+            holder = embed if part is None else embed.get(part)
+            if not isinstance(holder, dict) or holder.get(key) is None:
+                continue
+            host = unusable_host(holder[key])
+            if host is None:
+                continue
+            dropped.append(host)
+            if part in PICTURE_OBJECTS:
+                del embed[part]
+            else:
+                del holder[key]
+    return body, dropped
+
+
 # The notifications.colors key whose color an upgrade takes, by the type of its change
 UPGRADE_COLOR_KEYS = {
     "resolution": "resolution_upgrade",
@@ -179,13 +322,14 @@ class ThumbnailManager:
 
     Attributes:
         base_url (str): Base URL for Jellyfin server thumbnail requests
+        public_url (str): The address people open Jellyfin at, which handed-out thumbnail URLs use
         session (aiohttp.ClientSession): HTTP session for thumbnail verification
         cache (Dict): In-memory cache of verified thumbnail URLs
         logger (logging.Logger): Component-specific logger
 
     Example:
         ```python
-        manager = ThumbnailManager("http://jellyfin:8096", "api_key_here")
+        manager = ThumbnailManager("http://jellyfin:8096", "https://jellyfin.example.com")
 
         # Get thumbnail for a movie
         thumbnail = await manager.get_thumbnail_url(
@@ -199,14 +343,17 @@ class ThumbnailManager:
         ```
     """
 
-    def __init__(self, jellyfin_url: str):
+    def __init__(self, jellyfin_url: str, public_url: Optional[str] = None):
         """
         Initialize thumbnail manager with Jellyfin connection details.
 
         Args:
-            jellyfin_url (str): Base URL of the Jellyfin server
+            jellyfin_url (str): Base URL of the Jellyfin server, which thumbnails are verified through
+            public_url (Optional[str]): The address people open Jellyfin at, which the thumbnail URLs handed out
+                use; jellyfin_url when not given
         """
         self.base_url = jellyfin_url.rstrip('/')
+        self.public_url = (public_url or jellyfin_url).rstrip('/')
         self.session: Optional[aiohttp.ClientSession] = None
         # Use OrderedDict for LRU-style cache with TTL
         self.cache: OrderedDict[str, Tuple[Optional[str], float]] = OrderedDict()
@@ -380,30 +527,32 @@ class ThumbnailManager:
         # API key removed - images must be publicly accessible in Jellyfin
         image_params = "quality=90&maxWidth=500&maxHeight=400"
 
-        # Try thumbnail sources in order of preference
+        # Thumbnail sources in order of preference, as paths: each is verified through base_url and handed out
+        # on public_url, the same path on the address people open
         thumbnail_candidates = []
 
         # Primary image (poster/cover) - highest priority
         if primary_image_tag:
-            primary_url = f"{self.base_url}/Items/{formatted_item_id}/Images/Primary?{image_params}&tag={primary_image_tag}"
-            thumbnail_candidates.append(("Primary", primary_url))
+            thumbnail_candidates.append(
+                ("Primary", f"/Items/{formatted_item_id}/Images/Primary?{image_params}&tag={primary_image_tag}"))
 
         # Backdrop image - good fallback for movies/shows
         if backdrop_image_tag:
-            backdrop_url = f"{self.base_url}/Items/{formatted_item_id}/Images/Backdrop?{image_params}&tag={backdrop_image_tag}"
-            thumbnail_candidates.append(("Backdrop", backdrop_url))
+            thumbnail_candidates.append(
+                ("Backdrop", f"/Items/{formatted_item_id}/Images/Backdrop?{image_params}&tag={backdrop_image_tag}"))
 
         # Logo image - branding fallback
         if logo_image_tag:
-            logo_url = f"{self.base_url}/Items/{formatted_item_id}/Images/Logo?{image_params}&tag={logo_image_tag}"
-            thumbnail_candidates.append(("Logo", logo_url))
+            thumbnail_candidates.append(
+                ("Logo", f"/Items/{formatted_item_id}/Images/Logo?{image_params}&tag={logo_image_tag}"))
 
         self.logger.debug(f"Checking {len(thumbnail_candidates)} thumbnail candidates for item {formatted_item_id}")
 
         # Test each candidate URL
-        for image_type, url in thumbnail_candidates:
-            if await self.verify_thumbnail(url):
+        for image_type, path in thumbnail_candidates:
+            if await self.verify_thumbnail(self.base_url + path):
                 self.logger.debug(f"Using {image_type} thumbnail for item {formatted_item_id}")
+                url = self.public_url + path
                 # Store with timestamp for TTL
                 self._add_to_cache(cache_key, url)
                 return url
@@ -565,6 +714,15 @@ class DiscordNotifier:
         self.session: Optional[aiohttp.ClientSession] = None
         self.notifications_config = None
         self.rate_limits: Dict[str, Dict[str, Any]] = {}
+        # Webhooks Discord refused a plain message for because they post to a forum channel; each message to one is
+        # sent as a post of its own
+        self.forum_webhooks: set = set()
+        # Host names whose links and pictures have been left out of a post, each warned about once
+        self.reported_hosts: set = set()
+        # The server's own icon for footers, at its public address, and when it was last read; None until read, and
+        # when Discord cannot reach the server or its web client names no icon
+        self.server_icon: Optional[str] = None
+        self.server_icon_read_at = 0.0
         self.jinja_env: Optional[SandboxedEnvironment] = None
 
         # Create thumbnail manager internally (needs Jellyfin config from main config)
@@ -626,7 +784,7 @@ class DiscordNotifier:
 
         # Create thumbnail manager that will share the same session
         self.thumbnail_manager = ThumbnailManager(
-            jellyfin_url=jellyfin_config.server_url
+            jellyfin_url=jellyfin_config.server_url, public_url=jellyfin_config.public_base_url
         )
         # Pass the shared session to thumbnail manager instead of letting it create its own
         self.thumbnail_manager.session = session
@@ -648,16 +806,21 @@ class DiscordNotifier:
     def apply_settings(self, config: DiscordConfig, jellyfin_config, templates_config, notifications_config) -> None:
         """Takes new settings from the next notification on. The queue, the grouped notifications waiting for their
         delay and the rate-limit state carry over; a changed template directory gets a template environment of its
-        own, and a changed Jellyfin URL a thumbnail manager of its own."""
+        own, and a changed Jellyfin URL or public address a thumbnail manager of its own and a new reading of the
+        server's icon with the next notification."""
         self.config = config
         self.notifications_config = notifications_config
         self.templates_config = templates_config
         if templates_config.directory != self.template_dir:
             self.template_dir = templates_config.directory
             self.jinja_env = create_template_environment(self.template_dir, self.template_cache)
-        if self.thumbnail_manager is None or self.thumbnail_manager.base_url != jellyfin_config.server_url.rstrip('/'):
-            self.thumbnail_manager = ThumbnailManager(jellyfin_url=jellyfin_config.server_url)
+        addresses = (jellyfin_config.server_url.rstrip('/'), jellyfin_config.public_base_url.rstrip('/'))
+        if self.thumbnail_manager is None or (self.thumbnail_manager.base_url,
+                                              self.thumbnail_manager.public_url) != addresses:
+            self.thumbnail_manager = ThumbnailManager(jellyfin_url=jellyfin_config.server_url,
+                                                      public_url=jellyfin_config.public_base_url)
             self.thumbnail_manager.session = self.session
+            self.server_icon_read_at = 0.0
 
     async def cleanup(self) -> None:
         """
@@ -718,7 +881,7 @@ class DiscordNotifier:
                     await asyncio.sleep(min(wait_time, 1.0) if wait_time > 0 else 1.0)
                     continue
 
-                outcome = await self.send_webhook(webhook_url, notification['data'])
+                outcome = await self.send_webhook(webhook_url, notification['data'], notification.get('uploads', ()))
                 if outcome == SENT:
                     self.queue_stats['total_sent'] += 1
                     self.logger.debug(f"Successfully sent queued notification for {item_name}")
@@ -796,11 +959,15 @@ class DiscordNotifier:
             self.logger.warning(f"No webhook configured for media type: {media_type}")
         return webhook_url
 
-    def _route(self, media_type: str) -> Tuple[Optional[str], Optional[str]]:
-        """Returns (webhook key, URL) for a media type: its own enabled webhook (movies, tv or music), else
-        the default webhook, else (None, None)."""
+    def _route(self, media_type: str, library_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+        """Returns (webhook key, URL) for an item: (NO_ANNOUNCEMENTS, None) when its library's route is none; the
+        webhook its library's route names when that one is enabled; else its kind's own enabled webhook (movies, tv
+        or music); else the default webhook; else (None, None)."""
+        route = library_route(library_id, getattr(self.config, "library_routes", None) or {})
+        if route == NO_ANNOUNCEMENTS:
+            return NO_ANNOUNCEMENTS, None
         category = category_of(media_type)
-        for webhook_key in ([category] if category != "other" else []) + ["default"]:
+        for webhook_key in ([route] if route else []) + ([category] if category != "other" else []) + ["default"]:
             webhook_config = self.config.webhooks.get(webhook_key)
             if webhook_config and webhook_config.enabled and webhook_config.url:
                 return webhook_key, webhook_config.url
@@ -942,7 +1109,11 @@ class DiscordNotifier:
         webhook_key = webhook_url = None
 
         try:
-            webhook_key, webhook_url = self._route(item.item_type)
+            webhook_key, webhook_url = self._route(item.item_type, getattr(item, "library_id", None))
+            if webhook_key == NO_ANNOUNCEMENTS:
+                self.logger.info(f"Not announcing {item.name}: its library, {item.library_name}, is set to not announce")
+                return {"success": False, "skipped": True, "error": "Its library is set to not announce",
+                        "webhook_url": None, "webhook_name": None}
             if not webhook_url:
                 self.logger.warning(f"No webhook configured for media type: {item.item_type}")
                 return {
@@ -952,6 +1123,7 @@ class DiscordNotifier:
                     "webhook_name": None
                 }
 
+            await self.refresh_server_icon()
             thumbnail_url = await self._thumbnail_for(item)
             mode, delay_seconds, max_items = self._grouping(webhook_key)
 
@@ -981,6 +1153,32 @@ class DiscordNotifier:
                 "webhook_url": webhook_url,
                 "webhook_name": webhook_key
             }
+
+    async def refresh_server_icon(self) -> None:
+        """Reads the server's own icon for footers again once the last reading is SERVER_ICON_REFRESH_SECONDS old: the
+        touch icon its web client's manifest.json names, read through the address Jellynouncer reaches the server at
+        and handed out at the public address. With a public address Discord cannot reach, or a manifest naming no
+        icon, footers show Jellyfin's icon; a manifest that cannot be read keeps the last reading and is read again
+        for the next post, so the first post after the server comes back shows its icon."""
+        manager = self.thumbnail_manager
+        if manager is None or self.session is None or time.time() - self.server_icon_read_at < SERVER_ICON_REFRESH_SECONDS:
+            return
+        if not discord_can_reach(manager.public_url):
+            self.server_icon, self.server_icon_read_at = None, time.time()
+            return
+        try:
+            async with self.session.get(f"{manager.base_url}/web/manifest.json",
+                                        timeout=aiohttp.ClientTimeout(total=10)) as response:
+                if response.status != 200:
+                    self.logger.debug(f"The server's web client manifest answered {response.status}")
+                    return
+                manifest = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            self.logger.debug(f"Could not read the server's web client manifest: {error}")
+            return
+        path = manifest_icon(manifest)
+        self.server_icon = urljoin(f"{manager.public_url}/web/", path) if path else None
+        self.server_icon_read_at = time.time()
 
     async def _thumbnail_for(self, item: MediaItem) -> Optional[str]:
         """The best available image URL for an item; an episode without its own images uses its series' images."""
@@ -1012,11 +1210,14 @@ class DiscordNotifier:
         return await self._send_or_queue(webhook_url, webhook_data, label)
 
     async def _send_or_queue(self, webhook_url: str, body: Dict[str, Any], label: str) -> Dict[str, Any]:
-        """Sends a webhook body, cut to Discord's size limits, now; or queues it while the webhook is rate limited or
-        after Discord asks to wait or fails for a reason that may pass; a request Discord refuses for good fails."""
-        body = fit_discord_limits(body)
+        """Sends a webhook body, cut to Discord's size limits, with the pictures Discord cannot reach uploaded and
+        without the links it refuses, now; or queues it, with its uploads, while the webhook is rate limited or after
+        Discord asks to wait or fails for a reason that may pass; a request Discord refuses for good fails."""
+        body, uploads = self._uploads_for(fit_discord_limits(body))
+        body, dropped_hosts = without_unusable_addresses(body)
+        self._report_unusable_hosts(dropped_hosts, label)
         if not await self.is_rate_limited(webhook_url):
-            outcome = await self.send_webhook(webhook_url, body)
+            outcome = await self.send_webhook(webhook_url, body, uploads)
             if outcome == SENT:
                 self.logger.info(f"Discord notification sent for {label}")
                 return {"success": True, "message": f"Notification sent for {label}", "webhook_url": webhook_url}
@@ -1024,12 +1225,101 @@ class DiscordNotifier:
                 return {"success": False, "error": "Webhook request failed", "webhook_url": webhook_url}
             if outcome == RETRY:
                 return self._enqueue(webhook_url, body, label, retry_count=1,
-                                     not_before=time.time() + self.retry_delay)
-        return self._enqueue(webhook_url, body, label)
+                                     not_before=time.time() + self.retry_delay, uploads=uploads)
+        return self._enqueue(webhook_url, body, label, uploads=uploads)
+
+    def _uploads_for(self, body: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
+        """A copy of a webhook body whose pictures Discord cannot reach name uploads instead, and those uploads: for
+        each, the name the body gives it and the address Jellynouncer fetches it from when the post is sent. Discord
+        shows a picture only from an address it reaches itself, so one only the local network reaches goes with the
+        post."""
+        body = copy.deepcopy(body)
+        uploads: List[Dict[str, str]] = []
+        for index, embed in enumerate(body.get("embeds") or []):
+            for part in PICTURE_PARTS:
+                picture = embed.get(part) if isinstance(embed, dict) else None
+                address = picture.get("url") if isinstance(picture, dict) else None
+                scheme, _ = address_parts(address)
+                if scheme not in ("http", "https") or discord_can_reach(address):
+                    continue
+                name = f"{part}-{index}"
+                uploads.append({"name": name, "source": self._fetch_address(address)})
+                picture["url"] = ATTACHMENT + name
+        return body, uploads
+
+    def _fetch_address(self, address: str) -> str:
+        """Where Jellynouncer fetches a picture from: a picture on the public address from the same path on the
+        server address, which Jellynouncer reaches; any other where it is."""
+        manager = self.thumbnail_manager
+        if manager and manager.public_url != manager.base_url and address.startswith(manager.public_url + "/"):
+            return manager.base_url + address[len(manager.public_url):]
+        return address
+
+    async def _fetch_uploads(self, data: Dict[str, Any], uploads: Sequence[Dict[str, str]]
+                             ) -> Tuple[Dict[str, Any], List[Tuple[str, bytes, str]]]:
+        """A copy of a webhook body naming each fetched upload by its file name, and the files, each as (name, bytes,
+        content type). A picture that cannot be fetched leaves the body, so the post goes out without it."""
+        data = copy.deepcopy(data)
+        files: List[Tuple[str, bytes, str]] = []
+        for upload in uploads:
+            picture = await self._fetch_picture(upload["source"])
+            file_name = upload["name"] + PICTURE_EXTENSIONS.get(picture[1], ".jpg") if picture else None
+            for embed in data.get("embeds") or []:
+                for part in PICTURE_PARTS:
+                    holder = embed.get(part) if isinstance(embed, dict) else None
+                    if not isinstance(holder, dict) or holder.get("url") != ATTACHMENT + upload["name"]:
+                        continue
+                    if file_name:
+                        holder["url"] = ATTACHMENT + file_name
+                    else:
+                        del embed[part]
+            if picture:
+                files.append((file_name, picture[0], picture[1]))
+        return data, files
+
+    async def _fetch_picture(self, address: str) -> Optional[Tuple[bytes, str]]:
+        """A picture's bytes, read to the end of the answer as they arrive, and its content type, fetched for upload;
+        None, with a warning, for an answer that is not a picture, a picture over MAX_UPLOAD_BYTES, whose reading
+        stops there, or a request that fails."""
+        try:
+            async with self.session.get(address, timeout=aiohttp.ClientTimeout(total=20)) as response:
+                content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                if response.status != 200 or not content_type.startswith("image/"):
+                    self.logger.warning(f"A picture for upload could not be fetched: its server answered "
+                                        f"{response.status} with {content_type or 'no content type'}")
+                    return None
+                content = bytearray()
+                async for piece in response.content.iter_any():
+                    content += piece
+                    if len(content) > MAX_UPLOAD_BYTES:
+                        self.logger.warning(f"A picture for upload is over {MAX_UPLOAD_BYTES // 1048576} MB and is "
+                                            "left out")
+                        return None
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            self.logger.warning(f"A picture for upload could not be fetched: {error}")
+            return None
+        return bytes(content), content_type
+
+    def _report_unusable_hosts(self, hosts: List[str], label: str) -> None:
+        """Warns about each host name whose links and pictures a post went out without, the first time only."""
+        for host in dict.fromkeys(hosts):
+            if host in self.reported_hosts:
+                continue
+            self.reported_hosts.add(host)
+            if host:
+                self.logger.warning(
+                    f"The post for {label} went out without its links at {host}: Discord refuses a post over a host "
+                    f"name without a dot. Set jellyfin.public_url (JELLYFIN_PUBLIC_URL) to the address people open "
+                    f"Jellyfin at to include them; later posts are not reported again")
+            else:
+                self.logger.warning(
+                    f"The post for {label} went out without a link or picture that is not a full address, which "
+                    f"Discord refuses a post over; check the template that gives it")
 
     def _enqueue(self, webhook_url: str, body: Dict[str, Any], label: str, retry_count: int = 0,
-                 not_before: float = 0.0) -> Dict[str, Any]:
-        """Queues a webhook body for the queue processor, or drops it, counted, when the queue is full."""
+                 not_before: float = 0.0, uploads: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
+        """Queues a webhook body, with the pictures it uploads, for the queue processor, or drops it, counted, when
+        the queue is full."""
         if self.notification_queue.full():
             self.logger.error(f"Notification queue is full ({self.max_queue_size} items), dropping notification for {label}")
             self.queue_stats['total_failed'] += 1
@@ -1037,6 +1327,7 @@ class DiscordNotifier:
         self.notification_queue.put_nowait({
             'webhook_url': webhook_url,
             'data': body,
+            'uploads': list(uploads),
             'item_name': label,
             'retry_count': retry_count,
             'not_before': not_before,
@@ -1091,7 +1382,8 @@ class DiscordNotifier:
 
     async def _flush_batch(self, key: Tuple) -> None:
         """Sends one batch: a single item with its individual template, several with the grouped template of
-        the webhook's mode, and each item individually if the grouped template cannot render."""
+        the webhook's mode, in as many posts as Discord's limits need, and each item individually if the grouped
+        template cannot render."""
         batch = self._batches.pop(key, None)
         if batch is None:
             return
@@ -1102,9 +1394,10 @@ class DiscordNotifier:
         entries: List[PendingNotification] = batch["entries"]
 
         if len(entries) > 1:
-            embed_data = self.render_group(mode, entries[0].action, entries)
-            if embed_data is not None:
-                await self._deliver(webhook_url, embed_data, f"{len(entries)} grouped items")
+            posts = self.grouped_posts(mode, entries)
+            if posts is not None:
+                for part, embed_data in enumerate(posts, 1):
+                    await self._deliver(webhook_url, embed_data, f"{len(entries)} grouped items, post {part} of {len(posts)}")
                 return
             self.logger.warning(f"Grouped template failed; sending {len(entries)} notifications individually")
 
@@ -1158,8 +1451,10 @@ class DiscordNotifier:
 
             # Render the template
             try:
+                await self.refresh_server_icon()
                 template = self.jinja_env.get_template(template_name)
-                rendered = template.render({"jellyfin_icon_url": JELLYFIN_ICON_URL, **template_data})
+                rendered = template.render({"jellyfin_icon_url": JELLYFIN_ICON_URL,
+                                            "server_icon_url": self.server_icon or JELLYFIN_ICON_URL, **template_data})
                 embed_data = json.loads(rendered)
             except TemplateNotFound:
                 self.logger.error(f"Server status template not found: {template_name}")
@@ -1197,10 +1492,13 @@ class DiscordNotifier:
     def _get_notification_color(self, action: str, changes: Optional[List] = None) -> int:
         """The embed color of a notification: notifications.colors for its kind, a color the configuration leaves out
         taking its DEFAULT_COLORS value. An upgrade takes the color of its first change that has one of its own, and
-        resolution_upgrade when none has; any other notification takes the default new_item green."""
+        resolution_upgrade when none has; a deletion takes deleted_item; any other notification takes the default
+        new_item green."""
         colors = {**DEFAULT_COLORS, **(getattr(self.notifications_config, "colors", None) or {})}
         if action == "new_item":
             return colors["new_item"]
+        if action == "deleted_item":
+            return colors["deleted_item"]
         if action == "upgraded_item":
             for change in changes or []:
                 key = UPGRADE_COLOR_KEYS.get(change.get('type', ''))
@@ -1322,6 +1620,8 @@ class DiscordNotifier:
         **Supported Actions:**
         - "new_item": Uses new_item_template or grouped variants
         - "upgraded_item": Uses upgraded_item_template or grouped variants
+        - "deleted_item": Uses deleted_item_template, with deleted_file: the removed file as
+          notifications.deletion_file shows it
 
         **Grouping Mode Support:**
         - Individual: Uses new_item_template or upgraded_item_template
@@ -1331,7 +1631,7 @@ class DiscordNotifier:
 
         Args:
             item (MediaItem): Media item to render
-            action (str): Action that triggered the notification ("new_item" or "upgraded_item")
+            action (str): Action that triggered the notification ("new_item", "upgraded_item" or "deleted_item")
             thumbnail_url (Optional[str]): Thumbnail URL for the embed image
             changes (Optional[List]): List of changes for upgraded items
             metadata (Optional[Dict[str, Any]]): External metadata (OMDb, TMDb, TVDb) data
@@ -1349,12 +1649,18 @@ class DiscordNotifier:
             # Returns Discord embed structure ready for webhook
             ```
         """
+        shown = set()
         template_vars = self._common_template_variables(action, changes, thumbnail_url)
-        template_vars["item"] = self._item_template_dict(item, metadata)
+        template_vars["item"] = self._item_template_dict(item, metadata, shown)
+        template_vars["credits"] = lambda: credit_line(shown)
         template_vars["tvdb_attribution_needed"] = bool(getattr(item, 'has_tvdb_metadata', False))
+        if action == "deleted_item":
+            shows = self.notifications_config.deletion_file if self.notifications_config else "name"
+            template_vars["deleted_file"] = deleted_file(item.file_path, shows)
 
         setting = template_setting("none", action)
         for template_name in dict.fromkeys([self._template_name("none", action), shipped_template_name(setting)]):
+            shown.clear()
             embed_data = self._render_template(template_name, template_vars)
             if embed_data is not None:
                 return embed_data
@@ -1396,16 +1702,10 @@ class DiscordNotifier:
             title = f"{emoji} {title_prefix} {item.item_type}"
             description = item.name
 
-        # Determine embed color based on action
-        if action == "upgraded_item":
-            embed_color = 16766720  # Orange for upgrades
-        else:
-            embed_color = 65280  # Green for new items
-
         embed = {
             "title": title,
             "description": description,
-            "color": embed_color,
+            "color": self._get_notification_color(action, changes),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "footer": {
                 "text": f"{item.server_name or 'Jellyfin'} • {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
@@ -1415,20 +1715,30 @@ class DiscordNotifier:
             embed["image"] = {"url": thumbnail_url}
         return {"embeds": [embed]}
 
-    def _item_template_dict(self, item: MediaItem, metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        """The item as templates see it: asdict(item) plus the omdb, tmdb, tvdb and ratings metadata."""
+    def _item_template_dict(self, item: MediaItem, metadata: Optional[Dict[str, Any]],
+                            shown: Optional[Set[str]] = None) -> Dict[str, Any]:
+        """The item as templates see it: asdict(item), its resolution named per notifications.resolution_names, its
+        rating_links (each rating with a link to its page, as every template shows them), and the omdb, tmdb, tvdb and
+        ratings metadata. With shown, reading a service's value while the post renders adds the service to shown, for
+        the footer's credits()."""
         item_dict = asdict(item)
+        names = self.notifications_config.resolution_names if self.notifications_config else "jellyfin"
+        item_dict["resolution"] = resolution_name(item.video_width, item.video_height, item.video_interlaced, names)
+        item_dict["rating_links"] = rating_links(item, metadata)
         for key in ("omdb", "tmdb", "tvdb"):
             data = (metadata or {}).get(key)
             if data:
                 item_dict[key] = data.to_dict() if hasattr(data, 'to_dict') else data
         if metadata and metadata.get("ratings"):
             item_dict["ratings"] = metadata["ratings"]
-        return item_dict
+        return track_sources(item_dict, shown) if shown is not None else item_dict
 
     def _common_template_variables(self, action: str, changes: Optional[List], thumbnail_url: Optional[str]) -> Dict[str, Any]:
-        """The variables every notification template receives besides the item or the batch."""
-        base_url = self.thumbnail_manager.base_url if self.thumbnail_manager else ""
+        """The variables every notification template receives besides the item or the batch. jellyfin_url and
+        server_url are the address people open Jellyfin at, for the links and pictures a notification carries;
+        server_icon_url is the server's own icon for footers (Jellyfin's when the server shows none Discord can
+        reach), and jellyfin_icon_url is Jellyfin's."""
+        base_url = self.thumbnail_manager.public_url if self.thumbnail_manager else ""
         return {
             "action": action,
             "thumbnail_url": thumbnail_url,
@@ -1438,6 +1748,7 @@ class DiscordNotifier:
             "server_url": base_url,
             "jellyfin_url": base_url,
             "jellyfin_icon_url": JELLYFIN_ICON_URL,
+            "server_icon_url": self.server_icon or JELLYFIN_ICON_URL,
             "color": self._get_notification_color(action, changes),
             "image_quality": 90,
             "image_max_width": 500,
@@ -1445,21 +1756,57 @@ class DiscordNotifier:
             "tvdb_attribution_needed": False,
         }
 
-    def render_group(self, mode: str, action: str, entries: List[PendingNotification]) -> Optional[Dict[str, Any]]:
-        """Renders a batch with the grouped template for the mode and action (configured, then shipped);
-        None when neither renders."""
+    def render_group(self, mode: str, action: str, entries: List[PendingNotification], part: int = 1,
+                     parts: int = 1) -> Optional[Dict[str, Any]]:
+        """Renders a batch with the grouped template for the mode and action (configured, then shipped), as post part
+        of parts (the template's post_number and post_count); None when neither renders."""
         first = entries[0]
+        shown = set()
         variables = self._common_template_variables(action, first.changes, first.thumbnail_url)
-        variables["item"] = self._item_template_dict(first.item, first.metadata)
+        variables["item"] = self._item_template_dict(first.item, first.metadata, shown)
         variables.update(group_variables(
-            (entry.action, self._item_template_dict(entry.item, entry.metadata), entry.changes) for entry in entries
+            (entry.action, self._item_template_dict(entry.item, entry.metadata, shown), entry.changes)
+            for entry in entries
         ))
+        variables.update(post_number=part, post_count=parts, credits=lambda: credit_line(shown))
         setting = template_setting(mode, action)
         for template_name in dict.fromkeys([self._template_name(mode, action), shipped_template_name(setting)]):
+            shown.clear()
             embed_data = self._render_template(template_name, variables)
             if embed_data is not None:
                 return embed_data
         return None
+
+    def grouped_posts(self, mode: str, entries: List[PendingNotification]) -> Optional[List[Dict[str, Any]]]:
+        """The batch as grouped posts that each fit Discord's limits, in order: each post takes as many of the
+        remaining entries as fit, the rest go on to the next, and each post is numbered when there is more than one.
+        An entry too large for a post of its own is sent with its text cut to the limits. None when the grouped
+        template does not render."""
+        action = entries[0].action
+        chunks, start = [], 0
+        while start < len(entries):
+            count = 1
+            while start + count < len(entries):
+                trial = self.render_group(mode, action, entries[start:start + count + 1], 1, 2)
+                if trial is None:
+                    return None
+                if fit_problems(trial):
+                    break
+                count += 1
+            chunks.append(entries[start:start + count])
+            start += count
+        posts = []
+        for part, chunk in enumerate(chunks, 1):
+            post = self.render_group(mode, action, chunk, part, len(chunks))
+            if post is None:
+                return None
+            problems = fit_problems(post)
+            if problems:
+                self.logger.warning(f"A grouped post is over Discord's limits on its own ({'; '.join(problems)}); "
+                                    f"its text is cut to fit")
+                post = clamped(post)
+            posts.append(post)
+        return posts
 
     def _render_template(self, template_name: str, template_vars: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Renders one template to the Discord payload it describes; None, with the reason logged, when the
@@ -1723,7 +2070,27 @@ class DiscordNotifier:
 
         return False
 
-    async def send_webhook(self, webhook_url: str, data: Dict[str, Any]) -> str:
+    def _forum_tag_ids(self, webhook_url: str) -> List[str]:
+        """The forum tag ids configured for the webhook with this URL."""
+        for webhook in self.config.webhooks.values():
+            if webhook.url == webhook_url:
+                return [tag_id for tag_id in webhook.forum_tag_ids if tag_id]
+        return []
+
+    async def send_webhook(self, webhook_url: str, data: Dict[str, Any],
+                           uploads: Sequence[Dict[str, str]] = ()) -> str:
+        """Sends a webhook body to Discord, first fetching the pictures it uploads, which the body names by each
+        upload's name; a picture that cannot be fetched leaves the post. Returns SENT, RATE_LIMITED (the webhook is
+        blocked until Discord's Retry-After), RETRY or FAILED."""
+        if not self.session:
+            self.logger.error("HTTP session not initialized")
+            return FAILED
+        files: List[Tuple[str, bytes, str]] = []
+        if uploads:
+            data, files = await self._fetch_uploads(data, uploads)
+        return await self._post_webhook(webhook_url, data, files)
+
+    async def _post_webhook(self, webhook_url: str, data: Dict[str, Any], files: Sequence[Tuple[str, bytes, str]]) -> str:
         """
         Send webhook request to Discord with comprehensive debug logging and error handling.
 
@@ -1734,13 +2101,13 @@ class DiscordNotifier:
         Args:
             webhook_url (str): Discord webhook URL
             data (Dict[str, Any]): Webhook payload data
+            files: The pictures uploaded with the post, each as (name, bytes, content type)
 
         Returns:
             str: SENT, RATE_LIMITED (the webhook is blocked until Discord's Retry-After), RETRY or FAILED
         """
-        if not self.session:
-            self.logger.error("HTTP session not initialized")
-            return FAILED
+        if webhook_url in self.forum_webhooks:
+            data = forum_post(data, self._forum_tag_ids(webhook_url))
 
         item_name = "Unknown"
 
@@ -1756,13 +2123,16 @@ class DiscordNotifier:
                         parts = desc.split('**')
                         if len(parts) >= 3:
                             item_name = parts[1][:50]  # Limit length for logging
+                # A post whose description names nothing in bold, such as a grouped one, goes by its title
+                if item_name == "Unknown" and isinstance(embed, dict) and isinstance(embed.get('title'), str):
+                    item_name = embed['title'][:50]
 
             # Payload debugging
             self._log_discord_payload_debug(webhook_url, data, item_name)
 
             self.logger.debug(f"Sending to Discord {webhook_label(webhook_url)}")
 
-            async with self.session.post(webhook_url, json=data) as response:
+            async with self.session.post(webhook_url, **webhook_request(data, files)) as response:
                 # Track this request for rate limiting
                 now = time.time()
                 if webhook_url not in self.rate_limits:
@@ -1795,6 +2165,12 @@ class DiscordNotifier:
                 else:
                     # Enhanced error response handling
                     error_text = await response.text()
+                    if (response.status == 400 and webhook_url not in self.forum_webhooks
+                            and discord_error_code(error_text) == FORUM_THREAD_REQUIRED):
+                        self.forum_webhooks.add(webhook_url)
+                        self.logger.info(f"{webhook_label(webhook_url)} posts to a forum channel; each announcement "
+                                         "is sent as a post of its own")
+                        return await self._post_webhook(webhook_url, data, files)
                     self.logger.error(f"❌ Discord webhook failed for {item_name}:")
                     self.logger.error(f"  - Status: {response.status} {response.reason}")
                     self.logger.error(f"  - Error Response: {error_text}")

@@ -25,10 +25,14 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Tuple
+
+# A terminal color or style code a message written for the console can carry; log files keep the text without it
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # Try to import colorama for colored output
 try:
@@ -532,8 +536,8 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs", file_owne
                 # Format the log line with the info we'd prefer to display
                 # formatted = f"[{timestamp}][{user}][{record.levelname}][{record.name}] {message_text}"
                 # Format the log line to exclude the user bracket.
-                formatted = f"[{timestamp}][{record.levelname}][{record.name}] {message_text}"
-            
+                formatted = f"[{timestamp}][{record.levelname}][{record.name}] {ANSI_ESCAPE.sub('', message_text)}"
+
             return with_traceback(self, record, formatted)
 
     # Create the main application logger with the specified name
@@ -651,13 +655,9 @@ def setup_logging(log_level: str = "INFO", log_dir: str = "/app/logs", file_owne
     for handler_idx, handler in enumerate(logger.handlers):
         logger.info(f"Handler {handler_idx + 1}: {type(handler).__name__} - Level: {logging.getLevelName(handler.level)}")
 
-    # Test logging at different levels to verify configuration
+    # The color legend is a single informational line, so that starting up never writes a warning or an error
     if use_colors:
-        logger.info("Color-coded logging enabled - messages will be colored by level:")
-        logger.debug("DEBUG messages in cyan - detailed diagnostic information")
-        logger.info("INFO messages in green - general informational messages")
-        logger.warning("WARNING messages in yellow - warning conditions")
-        logger.error("ERROR messages in red - error conditions")
+        logger.info("Log lines are colored by level: debug cyan, info green, warning yellow, error red")
     else:
         logger.debug("DEBUG level logging is working - visible when log level is DEBUG")
         logger.info("INFO level logging is working")
@@ -752,21 +752,52 @@ def get_logger(name: str = "jellynouncer") -> logging.Logger:
     return logger
 
 
-def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> logging.Logger:
+# The page log: the lines the web interface's pages send, which anyone who can reach it may send, in a file of their
+# own so they can never rotate the server's lines out of the web log
+CLIENT_LOGGER = "jellynouncer.client"
+CLIENT_LOG_FILE = "jellynouncer-client.log"
+
+
+def get_client_logger() -> logging.Logger:
+    """The page log's logger, which setup_client_logging gives its file."""
+    return logging.getLogger(CLIENT_LOGGER)
+
+
+def setup_client_logging(numeric_level: int, log_path: Path, formatter: logging.Formatter) -> logging.Logger:
+    """The logger for the lines the web interface's pages send: written to CLIENT_LOG_FILE in log_path alone, 10 MB
+    at a time with the two earlier files kept, and to no other log and not to the console."""
+    client_logger = logging.getLogger(CLIENT_LOGGER)
+    client_logger.setLevel(numeric_level)
+    client_logger.propagate = False
+    client_log_file = os.path.abspath(log_path / CLIENT_LOG_FILE)
+    if not any(isinstance(handler, logging.handlers.RotatingFileHandler) and handler.baseFilename == client_log_file
+               for handler in client_logger.handlers):
+        file_handler = logging.handlers.RotatingFileHandler(client_log_file, maxBytes=10 * 1024 * 1024, backupCount=2,
+                                                            encoding="utf-8")
+        file_handler.setLevel(numeric_level)
+        file_handler.setFormatter(formatter)
+        client_logger.addHandler(file_handler)
+    return client_logger
+
+
+def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs",
+                      every_component: bool = False) -> logging.Logger:
     """
-    Set up separate logging for web components (web interface and client logs).
-    
+    Set up separate logging for web components, and the page log for the lines the web interface's pages send.
+
     This function creates a dedicated logger for web-related components that writes
-    to jellynouncer-web.log instead of the main jellynouncer.log file. This separation
-    allows for easier debugging of web-specific issues and keeps client-side logs
-    distinct from the main webhook processing logs.
+    to jellynouncer-web.log instead of the main jellynouncer.log file, and the page
+    log's logger, which writes jellynouncer-client.log alone (setup_client_logging).
     
     Now includes colored console output matching the main logging setup.
     
     Args:
         log_level (str): Python logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
         log_dir (str): Directory path where log files will be stored
-        
+        every_component (bool): The web log is this process's only log, so the lines of its other components, such
+            as backups and certificates, are written to it and to the console as well. For the web interface's
+            process, which keeps no main log.
+
     Returns:
         logging.Logger: Configured logger instance for web components
         
@@ -776,8 +807,8 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
         web_logger = setup_web_logging("INFO", "/app/logs")
         web_logger.info("Web interface started")
         
-        # For client logs
-        client_logger = logging.getLogger("jellynouncer.web_client")
+        # For the lines the pages send
+        client_logger = logging.getLogger(CLIENT_LOGGER)
         client_logger.info("Client log received")
         ```
     """
@@ -824,8 +855,8 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
             def format(self, record):
                 timestamp = log_timestamp(record.created)
                 
-                return with_traceback(self, record,
-                                      f"[{timestamp}][{record.levelname}][{record.name}] {record.getMessage()}")
+                return with_traceback(self, record, f"[{timestamp}][{record.levelname}][{record.name}] "
+                                                    f"{ANSI_ESCAPE.sub('', record.getMessage())}")
         
         formatter = SimpleWebFormatter()
         web_file_handler.setFormatter(formatter)
@@ -838,9 +869,10 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
         if not handler_exists:
             web_logger.addHandler(web_file_handler)
             web_logger.info(f"Web logging file handler added: {web_log_file}")
-        
+        setup_client_logging(numeric_level, log_path, formatter)
+
     except (OSError, IOError) as e:
-        web_logger.error(f"Failed to create web log file handler: {e}")
+        web_logger.error(f"Failed to create the web or page log's file handler: {e}")
     
     # Add console handler for web logs with the same colored output as main logger
     console_handler_exists = any(isinstance(h, logging.StreamHandler) and 
@@ -921,7 +953,16 @@ def setup_web_logging(log_level: str = "INFO", log_dir: str = "/app/logs") -> lo
         formatter = WebBracketFormatter()
         console_handler.setFormatter(formatter)
         web_logger.addHandler(console_handler)
-    
+
+    if every_component:
+        # The process's main logger writes through the web log's handlers; the web logger does not propagate to it,
+        # so a web component's line is written once
+        main_logger = logging.getLogger("jellynouncer")
+        main_logger.setLevel(numeric_level)
+        for handler in web_logger.handlers:
+            if handler not in main_logger.handlers:
+                main_logger.addHandler(handler)
+
     return web_logger
 
 
@@ -942,10 +983,9 @@ def get_web_logger(name: str = "jellynouncer.web") -> logging.Logger:
         ```python
         # For web API endpoints
         logger = get_web_logger("jellynouncer.web_api")
-        
-        # For client logs
-        logger = get_web_logger("jellynouncer.web_client")
         ```
+
+    The lines the pages send have a logger of their own, get_client_logger.
     """
     # Ensure the web logger is set up
     if not logging.getLogger("jellynouncer.web").handlers:
@@ -957,13 +997,13 @@ def get_web_logger(name: str = "jellynouncer.web") -> logging.Logger:
     # Get the specific logger
     logger = logging.getLogger(name)
     
-    # Ensure child loggers inherit from parent web logger
+    # A web component's logger hands its records to the web logger, whose file and console handlers write them; the
+    # web logger does not propagate, so they stay out of the main log
     if name.startswith("jellynouncer.web") and name != "jellynouncer.web":
         parent_logger = logging.getLogger("jellynouncer.web")
         if parent_logger.handlers and not logger.handlers:
             logger.parent = parent_logger
-            # Also prevent propagation for child loggers to avoid duplicate logs
-            logger.propagate = False
+            logger.propagate = True
     
     return logger
 

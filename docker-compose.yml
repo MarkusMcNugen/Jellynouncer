@@ -46,7 +46,9 @@ services:
       - JELLYFIN_SERVER_URL=${JELLYFIN_SERVER_URL}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY}
       - JELLYFIN_USER_ID=${JELLYFIN_USER_ID}
-      
+      # The address people open Jellyfin at, for links and pictures in posts; empty uses JELLYFIN_SERVER_URL
+      - JELLYFIN_PUBLIC_URL=${JELLYFIN_PUBLIC_URL:-}
+
       # === Discord Configuration (Required) ===
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL}
       
@@ -59,9 +61,10 @@ services:
       - OMDB_API_KEY=${OMDB_API_KEY:-}
       - TMDB_API_KEY=${TMDB_API_KEY:-}
       - TVDB_API_KEY=${TVDB_API_KEY:-}
-      
+      - MDBLIST_API_KEY=${MDBLIST_API_KEY:-}
+
       # === Web Interface Configuration ===
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}  # Auto-generated if not provided
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}  # 32 bytes or more; generated when unset or shorter
       
       # === Development Options ===
       - JELLYNOUNCER_DEV_MODE=${JELLYNOUNCER_DEV_MODE:-false}
@@ -97,7 +100,7 @@ services:
     # Labels for container management
     labels:
       - "com.jellynouncer.description=Media notification service for Jellyfin"
-      - "com.jellynouncer.version=2.0.0"
+      - "com.jellynouncer.version=2.1.0"
       - "com.jellynouncer.webhook.port=1984"
       - "com.jellynouncer.web.port=1985"
 

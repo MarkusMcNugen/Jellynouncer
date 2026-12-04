@@ -1,4 +1,5 @@
 import { Icon } from './FontAwesomeIcon';
+import { countOf, kindName, notificationName } from '../utils/notificationNames';
 
 const NotificationItem = ({ notification, onClick }) => {
   // Helper to format relative time
@@ -68,7 +69,7 @@ const NotificationItem = ({ notification, onClick }) => {
         };
       case 'upgraded':
         return {
-          icon: 'arrow-up-circle',
+          icon: 'circle-arrow-up',
           color: 'text-purple-600 dark:text-purple-400',
           label: 'Upgraded'
         };
@@ -144,27 +145,27 @@ const NotificationItem = ({ notification, onClick }) => {
           <div className="flex items-center gap-2 mb-2">
             <Icon icon={typeInfo.icon} className={typeInfo.color} size="lg" />
             <h4 className="text-sm font-semibold text-gray-900 dark:text-white truncate flex-1">
-              {notification.name}
+              {notificationName(notification)}
             </h4>
           </div>
 
           {/* Info badges */}
           <div className="flex flex-wrap items-center gap-2 mb-2">
             {/* Event type badge */}
-            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white dark:bg-gray-800">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-sm text-xs font-medium bg-white dark:bg-gray-800">
               <Icon icon={eventInfo.icon} className={`${eventInfo.color} mr-1`} size="xs" />
               {eventInfo.label}
             </span>
 
             {/* Media type badge */}
-            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-              {notification.type}
+            <span className="inline-flex items-center px-2 py-0.5 rounded-sm text-xs font-medium bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300">
+              {kindName(notification.type)}
             </span>
 
             {/* Additional metadata badges */}
             {metadata?.changes && Array.isArray(metadata.changes) && (
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 dark:bg-purple-900 text-purple-700 dark:text-purple-300">
-                {metadata.changes.length} changes
+              <span className="inline-flex items-center px-2 py-0.5 rounded-sm text-xs font-medium bg-purple-100 dark:bg-purple-900 text-purple-700 dark:text-purple-300">
+                {countOf(metadata.changes.length, 'change')}
               </span>
             )}
           </div>

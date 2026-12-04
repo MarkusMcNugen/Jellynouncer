@@ -1,0 +1,5 @@
+# Trivy fails the assessment and the build on any secret, and on a HIGH or
+# CRITICAL vulnerability that has a fixed version, unless an id below waives
+# it, each under a comment giving the reason. A vulnerability without a fix
+# waits on the base image's packages, which each release's rebuild takes up;
+# trivy.json keeps every finding of every severity.

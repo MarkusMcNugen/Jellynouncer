@@ -2,22 +2,24 @@ import { Fragment } from 'react'
 import { Dialog, Transition } from '@headlessui/react'
 import { XMarkIcon, TvIcon, FolderIcon, PhotoIcon, BookOpenIcon } from '@heroicons/react/24/outline'
 import useItemMetadata from '../../hooks/useItemMetadata'
+import NotificationFooter from './NotificationFooter'
+import { kindName } from '../../utils/notificationNames'
 
-const getIcon = (type) => {
-  switch(type?.toLowerCase()) {
-    case 'series': return TvIcon
-    case 'season': return FolderIcon
-    case 'photo': return PhotoIcon
-    case 'book': return BookOpenIcon
-    default: return FolderIcon
+// The icon for an item's kind
+const KindIcon = ({ type, className }) => {
+  switch (type?.toLowerCase()) {
+    case 'series': return <TvIcon className={className} />
+    case 'season': return <FolderIcon className={className} />
+    case 'photo': return <PhotoIcon className={className} />
+    case 'book': return <BookOpenIcon className={className} />
+    default: return <FolderIcon className={className} />
   }
 }
 
 export default function GenericMediaModal({ isOpen, onClose, notification }) {
-  const { metadata, loading, error } = useItemMetadata(isOpen, notification, notification?.item_type?.toLowerCase())
+  const { metadata, loading, error } = useItemMetadata(isOpen, notification, notification?.type?.toLowerCase())
 
-  const Icon = getIcon(metadata?.type || notification?.item_type)
-  const itemType = metadata?.type || notification?.item_type?.toLowerCase()
+  const itemType = metadata?.type || notification?.type?.toLowerCase()
 
   return (
     <Transition appear show={isOpen} as={Fragment}>
@@ -31,7 +33,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black bg-opacity-75" />
+          <div className="fixed inset-0 bg-black/75" />
         </Transition.Child>
 
         <div className="fixed inset-0 overflow-y-auto">
@@ -47,7 +49,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
             >
               <Dialog.Panel className="w-full max-w-3xl transform overflow-hidden rounded-2xl bg-white dark:bg-gray-800 shadow-xl transition-all">
                 {/* Header */}
-                <div className="relative h-48 bg-gradient-to-br from-indigo-500 to-purple-600">
+                <div className="relative h-48 bg-linear-to-br from-indigo-500 to-purple-600">
                   {metadata?.backdrop_url && !metadata.deleted && (
                     <img 
                       src={metadata.backdrop_url} 
@@ -55,7 +57,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                       className="absolute inset-0 w-full h-full object-cover opacity-60"
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                  <div className="absolute inset-0 bg-linear-to-t from-black/80 via-black/40 to-transparent" />
                   
                   {/* Close button */}
                   <button
@@ -67,7 +69,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
 
                   {/* Title overlay */}
                   <div className="absolute bottom-0 left-0 right-0 p-6">
-                    <div className="flex items-start gap-4">
+                    <div className="flex items-end gap-4">
                       {metadata?.thumbnail_url && !metadata.deleted ? (
                         <img 
                           src={metadata.thumbnail_url} 
@@ -76,14 +78,14 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                         />
                       ) : (
                         <div className="w-24 h-36 bg-gray-700 rounded-lg shadow-lg flex items-center justify-center">
-                          <Icon className="h-12 w-12 text-gray-500" />
+                          <KindIcon type={metadata?.type || notification?.type} className="h-12 w-12 text-gray-500" />
                         </div>
                       )}
                       <div className="flex-1 text-white">
-                        <div className="text-sm opacity-90 mb-1 capitalize">{itemType}</div>
-                        <h2 className="text-2xl font-bold mb-2">{metadata?.name || notification?.item_name}</h2>
+                        <div className="text-sm opacity-90 mb-1">{kindName(notification?.type) || itemType}</div>
+                        <h2 className="text-2xl font-bold mb-2">{metadata?.name || notification?.name}</h2>
                         {itemType === 'series' && metadata?.status && (
-                          <span className="inline-block px-2 py-1 bg-white/20 rounded text-sm">
+                          <span className="inline-block px-2 py-1 bg-white/20 rounded-sm text-sm">
                             {metadata.status}
                           </span>
                         )}
@@ -102,11 +104,11 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                   {loading ? (
                     <div className="text-center py-8">
                       <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
-                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading metadata...</p>
+                      <p className="mt-2 text-gray-500 dark:text-gray-400">Loading the details from Jellyfin...</p>
                     </div>
                   ) : error ? (
                     <div className="text-center py-8">
-                      <p className="text-red-500">Failed to load additional metadata</p>
+                      <p className="text-red-500">The details could not be loaded from Jellyfin.</p>
                       <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{error}</p>
                     </div>
                   ) : metadata?.deleted ? (
@@ -139,13 +141,13 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                             )}
                             {metadata?.air_time && (
                               <div>
-                                <p className="text-gray-500 dark:text-gray-400">Air Time</p>
+                                <p className="text-gray-500 dark:text-gray-400">Airs at</p>
                                 <p className="font-medium text-gray-900 dark:text-white">{metadata.air_time}</p>
                               </div>
                             )}
                             {metadata?.air_days && metadata.air_days.length > 0 && (
                               <div>
-                                <p className="text-gray-500 dark:text-gray-400">Airs On</p>
+                                <p className="text-gray-500 dark:text-gray-400">Airs on</p>
                                 <p className="font-medium text-gray-900 dark:text-white">{metadata.air_days.join(', ')}</p>
                               </div>
                             )}
@@ -162,7 +164,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                             </div>
                             <div>
                               <p className="text-gray-500 dark:text-gray-400">Season</p>
-                              <p className="font-medium text-gray-900 dark:text-white">{metadata?.season_number || '-'}</p>
+                              <p className="font-medium text-gray-900 dark:text-white">{metadata?.season_number ?? '-'}</p>
                             </div>
                             {metadata?.episode_count !== undefined && (
                               <div>
@@ -183,7 +185,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                       {/* Overview */}
                       {metadata?.overview && (
                         <div>
-                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Overview</h3>
+                          <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Description</h3>
                           <p className="text-gray-600 dark:text-gray-300 leading-relaxed">{metadata.overview}</p>
                         </div>
                       )}
@@ -193,8 +195,8 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                         <div>
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Genres</h3>
                           <div className="flex flex-wrap gap-2">
-                            {metadata.genres.map((genre, idx) => (
-                              <span key={idx} className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 rounded-full text-sm">
+                            {metadata.genres.map((genre) => (
+                              <span key={genre} className="px-3 py-1 bg-indigo-100 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 rounded-full text-sm">
                                 {genre}
                               </span>
                             ))}
@@ -208,7 +210,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                           <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Studios</h3>
                           <div className="flex flex-wrap gap-2">
                             {metadata.studios.map((studio, idx) => (
-                              <span key={idx} className="text-sm text-gray-600 dark:text-gray-400">
+                              <span key={studio} className="text-sm text-gray-600 dark:text-gray-400">
                                 {studio}
                                 {idx < metadata.studios.length - 1 && ', '}
                               </span>
@@ -219,28 +221,7 @@ export default function GenericMediaModal({ isOpen, onClose, notification }) {
                     </div>
                   )}
 
-                  {/* Notification Info */}
-                  <div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-700">
-                    <div className="flex items-center justify-between text-sm">
-                      <div className="text-gray-500 dark:text-gray-400">
-                        <span>Event: </span>
-                        <span className={`font-medium ${
-                          notification?.event_type === 'new' ? 'text-green-600 dark:text-green-400' :
-                          notification?.event_type === 'upgraded' ? 'text-blue-600 dark:text-blue-400' :
-                          notification?.event_type === 'deleted' ? 'text-red-600 dark:text-red-400' :
-                          'text-gray-600 dark:text-gray-400'
-                        }`}>
-                          {notification?.event_type === 'new' ? 'Added to Library' :
-                           notification?.event_type === 'upgraded' ? 'Quality Upgraded' :
-                           notification?.event_type === 'deleted' ? 'Removed from Library' :
-                           notification?.event_type}
-                        </span>
-                      </div>
-                      <div className="text-gray-500 dark:text-gray-400">
-                        {new Date(notification?.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                  </div>
+                  <NotificationFooter notification={notification} />
                 </div>
               </Dialog.Panel>
             </Transition.Child>

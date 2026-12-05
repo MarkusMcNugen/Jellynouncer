@@ -51,6 +51,8 @@ Every template gets these item properties: new, upgraded, deleted and grouped. F
 | `item.audio_samplerate` | integer | Sample rate in Hz | 48000, 96000 |
 | `item.audio_title` | string | Audio stream title | "English 5.1" |
 | `item.audio_type` | string | Stream type identifier | "Audio" |
+| `item.backdrop_image_tag` | string | Jellyfin's tag for the item's backdrop image, which that image's address names | "b4c5d6e7f8a9" |
+| `item.banner_image_tag` | string | Jellyfin's tag for the item's banner image | "c5d6e7f8a9b0" |
 | `item.child_count` | integer | A series' seasons, a season's episodes, an album's tracks | 5 |
 | `item.community_rating` | float | Jellyfin's audience rating, 0 to 10 | 7.9 |
 | `item.container` | string | File container | "mkv", "mp4" |
@@ -74,16 +76,21 @@ Every template gets these item properties: new, upgraded, deleted and grouped. F
 | `item.item_id` | string | Jellyfin item ID | "abc123def456" |
 | `item.item_type` | string | Media type | "Movie", "Episode", "Audio" |
 | `item.jellyfin` | dictionary | Every field Jellyfin has for the item, under Jellyfin's names; see [below](#every-jellyfin-field-itemjellyfin) | {"OriginalTitle": "The Matrix", ...} |
+| `item.library_id` | string | The ID of the Jellyfin library the item's file is in | "lib456def789" |
 | `item.library_name` | string | Jellyfin library name | "Movies", "TV Shows" |
 | `item.local_trailer_count` | integer | Trailers kept beside the item | 1 |
+| `item.logo_image_tag` | string | Jellyfin's tag for the item's logo image | "d6e7f8a9b0c1" |
 | `item.name` | string | Media title | "The Matrix" |
 | `item.notification_type` | string | Notification event type | "ItemAdded" |
 | `item.official_rating` | string | Content rating | "PG-13", "TV-MA" |
 | `item.original_language` | string | Original language | "en" |
 | `item.original_title` | string | Title in the original language | "Le Fabuleux Destin d'Amélie Poulain" |
 | `item.overview` | string | Description/synopsis | "A computer hacker..." |
+| `item.parent_backdrop_image_tag` | string | An episode's or season's: the tag of its parent item's backdrop image | "e7f8a9b0c1d2" |
+| `item.parent_logo_image_tag` | string | An episode's or season's: the tag of its parent item's logo image | "f8a9b0c1d2e3" |
 | `item.people` | list | Cast and crew, each with `Name`, `Role` and `Type` (Actor, Director, Writer...) | [{"Name": "Keanu Reeves", "Role": "Neo", "Type": "Actor"}] |
 | `item.premiere_date` | string | Original release date | "1999-03-31" |
+| `item.primary_image_tag` | string | Jellyfin's tag for the item's main image, its poster or cover | "a9b0c1d2e3f4" |
 | `item.production_locations` | list | Countries of production | ["United States of America"] |
 | `item.provider_ids` | dictionary | Every provider id Jellyfin holds for the item | {"Imdb": "tt0133093", "Tmdb": "603"} |
 | `item.recursive_item_count` | integer | Everything beneath the item, such as a series' episodes | 62 |
@@ -99,6 +106,7 @@ Every template gets these item properties: new, upgraded, deleted and grouped. F
 | `item.series_id` | string | Series Jellyfin ID | "def456abc789" |
 | `item.series_name` | string | TV series name | "Breaking Bad" |
 | `item.series_premiere_date` | string | Series premiere date | "2008-01-20" |
+| `item.series_primary_image_tag` | string | An episode's: the tag of its series' poster | "b0c1d2e3f4a5" |
 | `item.series_studio` | string | An episode's network | "AMC" |
 | `item.server_id` | string | Jellyfin server ID | "server123" |
 | `item.server_name` | string | Server name | "My Jellyfin" |
@@ -109,15 +117,19 @@ Every template gets these item properties: new, upgraded, deleted and grouped. F
 | `item.status` | string | A series' status | "Continuing", "Ended" |
 | `item.studios` | list | Production companies, or a book's or audiobook's publisher | ["Warner Bros", "Village Roadshow"] |
 | `item.subtitle_codec` | string | Subtitle format | "srt", "ass", "pgs" |
+| `item.subtitle_count` | integer | Number of subtitle tracks | 3 |
 | `item.subtitle_default` | boolean | Default subtitle track | true/false |
 | `item.subtitle_external` | boolean | External subtitle file | true/false |
 | `item.subtitle_forced` | boolean | Forced subtitles | true/false |
+| `item.subtitle_formats` | list | The formats of the subtitle tracks | ["srt", "pgs"] |
 | `item.subtitle_language` | string | Subtitle language | "eng", "spa" |
+| `item.subtitle_languages` | list | The languages of the subtitle tracks | ["eng", "spa"] |
 | `item.subtitle_title` | string | Subtitle stream title | "English (SDH)" |
 | `item.subtitle_type` | string | Subtitle type | "Subtitle" |
 | `item.tagline` | string | The first of the item's taglines | "Welcome to the Real World" |
 | `item.taglines` | list | Every tagline | ["Welcome to the Real World"] |
 | `item.tags` | list | User tags | ["favorite", "classic"] |
+| `item.thumb_image_tag` | string | Jellyfin's tag for the item's thumbnail image | "c1d2e3f4a5b6" |
 | `item.timestamp` | string | Local timestamp | "2024-03-15T10:30:00-05:00" |
 | `item.timestamp_created` | string | Object creation time | "2024-03-15T10:30:00Z" |
 | `item.tmdb_id` | string | TMDb identifier | "603" |
@@ -179,6 +191,7 @@ These variables are available in all templates
 |----------|------|-------------|---------|
 | `color` | integer | Notification color | 65280 (green) |
 | `timestamp` | string | ISO 8601 timestamp | "2024-03-15T15:30:00Z" |
+| `timestamp_unix` | integer | The same moment in whole seconds of Unix time, the form Discord's `<t:...>` timestamps take | 1710516600 |
 | `jellyfin_url` | string | Address people open Jellyfin at: `jellyfin.public_url`, else `jellyfin.server_url` | "https://jellyfin.example.com" |
 | `server_url` | string | Same as jellyfin_url | "https://jellyfin.example.com" |
 | `server_icon_url` | string | The server's own icon for footers: the touch icon its web client names, at jellyfin_url; Jellyfin's icon when Discord cannot reach that address or the server names none | "https://jellyfin.example.com/web/favicons/touchicon144.png" |
@@ -196,15 +209,17 @@ These variables are available in all templates
 
 ### Grouped notifications
 
+A group holds new items or upgraded items, never both, and lists each one as an entry with its `item` and its `changes`, in the order they arrived.
+
 | Variable | Type | Description |
 |----------|------|-------------|
-| `items` | list | List of media items |
-| `total_items` | integer | Total item count |
+| `new_items` | list | The group's new items, each an entry with `item` and `changes`; empty in a group of upgrades |
+| `upgraded_items` | list | The group's upgraded items, each an entry with `item` and the item's own `changes`; empty in a group of new items |
+| `total_items` | integer | How many items the group holds |
+| `categories` | dictionary | The group's entries by kind, under `movies`, `tv` (series, seasons and episodes), `music` (tracks, albums, artists and music videos) and `other` (everything else, such as books), each with a `new` and an `upgraded` list; a kind the group has no item of is left out |
+| `category` | string | The one kind the group's items are, `movies`, `tv`, `music` or `other`, as a group by type always is; `other` when the group holds more than one kind |
 | `post_number` | integer | Which post this is, when a group is too large for one post and goes out in several |
 | `post_count` | integer | How many posts the group goes out in; 1 when it fits one |
-| `movies` | list | Movie items only |
-| `episodes` | list | TV episode items |
-| `audio_items` | list | Music/audio items |
 </details>
 
 ## Changes (upgrade posts)
